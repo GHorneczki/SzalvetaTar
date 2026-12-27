@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import cv2
+import numpy as np
+
+from szalvetatar.models.taxonomy import NapkinShape, SizeCategory
+from szalvetatar.models.vision import CharucoBoardSpec, SessionCalibration
+from szalvetatar.vision import (
+    VisionPipeline,
+    build_charuco_board,
+    calibrate_session,
+    detect_napkin,
+    rotate_90,
+)
+
+
+def _make_synthetic_charuco(
+    spec: CharucoBoardSpec,
+    legacy_pattern: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generate a synthetic ChArUco board photo with a mild perspective tilt."""
+    board, _ = build_charuco_board(spec, legacy_pattern=legacy_pattern)
+    px_per_mm = 3
+    board_w = int(spec.grid_width_mm * px_per_mm)
+    board_h = int(spec.grid_height_mm * px_per_mm)
+    board_gray = board.generateImage((board_w, board_h), marginSize=0, borderBits=1)
+    board_bgr = cv2.cvtColor(board_gray, cv2.COLOR_GRAY2BGR)
+
+    margin = 160
+    canvas = np.full((board_h + 2 * margin, board_w + 2 * margin, 3), (180, 180, 180), np.uint8)
+    src = np.array(
+        [[0, 0], [board_w - 1, 0], [board_w - 1, board_h - 1], [0, board_h - 1]],
+        dtype=np.float32,
+    )
+    dst = np.array(
+        [
+            [margin + 18, margin + 10],
+            [margin + board_w - 15, margin + 22],
+            [margin + board_w - 8, margin + board_h - 12],
+            [margin + 25, margin + board_h - 24],
+        ],
+        dtype=np.float32,
+    )
+    h_mat = cv2.getPerspectiveTransform(src, dst)
+    warped_board = cv2.warpPerspective(
+        board_bgr, h_mat, (canvas.shape[1], canvas.shape[0]), borderValue=(180, 180, 180)
+    )
+    return warped_board, h_mat
+
+
+def _make_rectified_mat(
+    px_per_mm: float = 2.0,
+    size_mm: float = 520.0,
+    bg_bgr: tuple[int, int, int] = (35, 35, 35),
+) -> np.ndarray:
+    px = int(round(size_mm * px_per_mm))
+    img = np.full((px, px, 3), bg_bgr, dtype=np.uint8)
+    rng = np.random.default_rng(42)
+    noise = rng.integers(-4, 5, size=img.shape, dtype=np.int16)
+    img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+    return img
+
+
+class VisionTests(unittest.TestCase):
+    def test_charuco_calibration_and_serialization(self) -> None:
+        spec = CharucoBoardSpec()
+        img, _ = _make_synthetic_charuco(spec, legacy_pattern=False)
+        cal = calibrate_session(img, spec=spec)
+
+        self.assertGreaterEqual(cal.detected_corners, 50)
+        self.assertLess(cal.reprojection_error_mm, 0.5)
+        self.assertFalse(cal.legacy_pattern_used)
+        self.assertGreater(cal.px_per_mm_approx, 2.5)
+        self.assertLess(cal.px_per_mm_approx, 3.5)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cal_path = cal.save(Path(tmpdir) / "cal.json")
+            loaded = SessionCalibration.load(cal_path)
+            self.assertEqual(loaded.image_size, cal.image_size)
+            self.assertEqual(loaded.detected_corners, cal.detected_corners)
+            self.assertAlmostEqual(
+                loaded.reprojection_error_mm, cal.reprojection_error_mm, places=6
+            )
+            np.testing.assert_allclose(
+                loaded.homography_img_to_mm, cal.homography_img_to_mm, atol=1e-9
+            )
+
+    def test_charuco_auto_detects_legacy_pattern(self) -> None:
+        spec = CharucoBoardSpec(legacy_pattern=None)
+        img, _ = _make_synthetic_charuco(spec, legacy_pattern=True)
+        cal = calibrate_session(img, spec=spec)
+
+        self.assertTrue(cal.legacy_pattern_used)
+        self.assertGreaterEqual(cal.detected_corners, 50)
+        self.assertLess(cal.reprojection_error_mm, 0.5)
+
+    def test_detect_rotated_square_napkin_with_exposure_shift(self) -> None:
+        px_per_mm = 2.0
+        origin_mm = -35.0
+        empty_mat = _make_rectified_mat(px_per_mm=px_per_mm, bg_bgr=(90, 90, 90))
+        scene = _make_rectified_mat(px_per_mm=px_per_mm, bg_bgr=(35, 35, 35))
+
+        center_px = ((225.0 - origin_mm) * px_per_mm, (225.0 - origin_mm) * px_per_mm)
+        rect = (center_px, (330.0 * px_per_mm, 330.0 * px_per_mm), 17.0)
+        pts = np.round(cv2.boxPoints(rect)).astype(np.int32)
+        cv2.fillConvexPoly(scene, pts, (235, 232, 225))
+        # Dark interior motif to verify hole filling.
+        cv2.circle(scene, (int(center_px[0]), int(center_px[1])), 35, (40, 40, 40), -1)
+
+        det = detect_napkin(
+            scene,
+            px_per_mm=px_per_mm,
+            origin_x_mm=origin_mm,
+            origin_y_mm=origin_mm,
+            mat_roi_mm=(0.0, 0.0, 450.0, 450.0),
+            empty_mat_rectified=empty_mat,
+        )
+        self.assertEqual(det.shape, NapkinShape.RECTANGULAR)
+        self.assertEqual(det.suggested_size_category, SizeCategory.SIZE_18)
+        self.assertAlmostEqual(det.folded_width_mm, 165.0, delta=3.0)
+        self.assertAlmostEqual(det.folded_height_mm, 165.0, delta=3.0)
+        self.assertGreater(det.confidence, 0.9)
+
+    def test_detect_round_napkin(self) -> None:
+        px_per_mm = 2.0
+        origin_mm = -35.0
+        scene = _make_rectified_mat(px_per_mm=px_per_mm, bg_bgr=(30, 30, 30))
+        center_px = (int((225.0 - origin_mm) * px_per_mm), int((225.0 - origin_mm) * px_per_mm))
+        radius_px = int(150.0 * px_per_mm)
+        cv2.circle(scene, center_px, radius_px, (240, 235, 210), -1)
+
+        det = detect_napkin(
+            scene,
+            px_per_mm=px_per_mm,
+            origin_x_mm=origin_mm,
+            origin_y_mm=origin_mm,
+            mat_roi_mm=(0.0, 0.0, 450.0, 450.0),
+        )
+        self.assertEqual(det.shape, NapkinShape.ROUND)
+        self.assertEqual(det.suggested_size_category, SizeCategory.KEREK)
+        self.assertAlmostEqual(det.folded_width_mm, 150.0, delta=4.0)
+
+    def test_detect_shaped_napkin(self) -> None:
+        px_per_mm = 2.0
+        origin_mm = -35.0
+        scene = _make_rectified_mat(px_per_mm=px_per_mm, bg_bgr=(30, 30, 30))
+        cx = int((225.0 - origin_mm) * px_per_mm)
+        cy = int((225.0 - origin_mm) * px_per_mm)
+        # 4-lobed clover / die-cut shape (concave like the lemon napkin).
+        for dx, dy in [(-110, -110), (110, -110), (-110, 110), (110, 110)]:
+            cv2.circle(scene, (cx + dx, cy + dy), 115, (230, 230, 100), -1)
+        cv2.rectangle(scene, (cx - 100, cy - 100), (cx + 100, cy + 100), (240, 240, 240), -1)
+
+        det = detect_napkin(
+            scene,
+            px_per_mm=px_per_mm,
+            origin_x_mm=origin_mm,
+            origin_y_mm=origin_mm,
+            mat_roi_mm=(0.0, 0.0, 450.0, 450.0),
+        )
+        self.assertEqual(det.shape, NapkinShape.SHAPED)
+        self.assertEqual(det.suggested_size_category, SizeCategory.FIGURAS)
+
+    def test_rotate_90_dimensions(self) -> None:
+        img = np.zeros((100, 200, 3), dtype=np.uint8)
+        rot_cw = rotate_90(img, clockwise=True)
+        rot_ccw = rotate_90(img, clockwise=False)
+        self.assertEqual(rot_cw.shape, (200, 100, 3))
+        self.assertEqual(rot_ccw.shape, (200, 100, 3))
+
+    def test_pipeline_end_to_end_synthetic(self) -> None:
+        spec = CharucoBoardSpec()
+        charuco_img, h_mat = _make_synthetic_charuco(spec, legacy_pattern=False)
+        # Build a dark mat image in the same camera view as the synthetic ChArUco board.
+        board_w, board_h = int(spec.grid_width_mm * 3), int(spec.grid_height_mm * 3)
+        empty_board = np.full((board_h, board_w, 3), (85, 85, 85), np.uint8)
+        empty_cam = cv2.warpPerspective(
+            empty_board, h_mat, (charuco_img.shape[1], charuco_img.shape[0]), borderValue=(190, 170, 140)
+        )
+
+        napkin_board = np.full((board_h, board_w, 3), (30, 30, 30), np.uint8)
+        cx, cy = board_w // 2, board_h // 2
+        half = int(165.0 * 3)
+        cv2.rectangle(
+            napkin_board,
+            (cx - half, cy - half),
+            (cx + half, cy + half),
+            (235, 235, 235),
+            -1,
+        )
+        napkin_cam = cv2.warpPerspective(
+            napkin_board, h_mat, (charuco_img.shape[1], charuco_img.shape[0]), borderValue=(190, 170, 140)
+        )
+
+        pipeline = VisionPipeline(board_spec=spec, px_per_mm=2.0)
+        pipeline.calibrate_from_charuco(charuco_img)
+        roi = pipeline.set_empty_mat_reference(empty_cam)
+        self.assertLess(roi[0], 30.0)
+        self.assertGreater(roi[2], 420.0)
+
+        result = pipeline.scan_napkin(napkin_cam)
+        self.assertEqual(result.detection.shape, NapkinShape.RECTANGULAR)
+        self.assertEqual(result.detection.suggested_size_category, SizeCategory.SIZE_18)
+        self.assertAlmostEqual(result.detection.folded_width_mm, 165.0, delta=3.5)
+        self.assertGreater(result.cropped_image.shape[0], 600)
+        self.assertGreater(result.cropped_image.shape[1], 600)
+
+
+if __name__ == "__main__":
+    unittest.main()

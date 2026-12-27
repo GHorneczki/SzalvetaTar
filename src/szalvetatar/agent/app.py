@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+import cv2
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+import numpy as np
+
+from szalvetatar import __version__
+from szalvetatar.agent.manager import AgentManager
+from szalvetatar.agent.schemas import (
+    CalibrationResponse,
+    CameraOpenRequest,
+    CaptureRequest,
+    CaptureResponse,
+    HealthResponse,
+    ReferenceResponse,
+    RotateRequest,
+    RotateResponse,
+)
+from szalvetatar.camera.service import CameraError
+from szalvetatar.vision.charuco import VisionError
+
+
+async def _decode_uploaded_image(upload: UploadFile) -> np.ndarray:
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Üres képfájl érkezett.")
+    arr = np.frombuffer(data, dtype=np.uint8)
+    image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(status_code=400, detail="Nem sikerült dekódolni a feltöltött képet.")
+    return image
+
+
+def create_app(manager: AgentManager | None = None) -> FastAPI:
+    agent = manager if manager is not None else AgentManager()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            agent.close_camera()
+
+    app = FastAPI(
+        title="SzalvétaTár Camera Agent",
+        version=__version__,
+        description="Kamera-vezérlés, MJPEG élőkép és ChArUco/szalvéta képfeldolgozás.",
+        lifespan=lifespan,
+    )
+    app.state.manager = agent
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/health", response_model=HealthResponse)
+    def get_health() -> HealthResponse:
+        return agent.health()
+
+    @app.post("/camera/open", response_model=HealthResponse)
+    def post_camera_open(body: CameraOpenRequest | None = None) -> HealthResponse:
+        req = body or CameraOpenRequest()
+        try:
+            return agent.open_camera(
+                camera_index=req.camera_index,
+                width=req.width,
+                height=req.height,
+                fps=req.fps,
+            )
+        except CameraError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/camera/close", response_model=HealthResponse)
+    def post_camera_close() -> HealthResponse:
+        return agent.close_camera()
+
+    @app.get("/stream")
+    def get_stream() -> StreamingResponse:
+        if not agent.camera.is_open:
+            raise HTTPException(status_code=503, detail="A kamera nincs megnyitva.")
+        return StreamingResponse(
+            agent.iter_mjpeg_frames(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/calibrate", response_model=CalibrationResponse)
+    def post_calibrate() -> CalibrationResponse:
+        try:
+            return agent.calibrate_from_camera()
+        except CameraError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/calibrate/upload", response_model=CalibrationResponse)
+    async def post_calibrate_upload(file: UploadFile = File(...)) -> CalibrationResponse:
+        image = await _decode_uploaded_image(file)
+        try:
+            return agent.calibrate_from_image(image)
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/reference", response_model=ReferenceResponse)
+    def post_reference() -> ReferenceResponse:
+        try:
+            return agent.capture_empty_mat_from_camera()
+        except CameraError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/reference/upload", response_model=ReferenceResponse)
+    async def post_reference_upload(file: UploadFile = File(...)) -> ReferenceResponse:
+        image = await _decode_uploaded_image(file)
+        try:
+            return agent.set_empty_mat_from_image(image)
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/capture", response_model=CaptureResponse)
+    def post_capture(body: CaptureRequest | None = None) -> CaptureResponse:
+        req = body or CaptureRequest()
+        try:
+            return agent.scan_from_camera(
+                padding_mm=req.padding_mm,
+                fold_divisor=req.fold_divisor,
+                save_raw=req.save_raw,
+            )
+        except CameraError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/capture/upload", response_model=CaptureResponse)
+    async def post_capture_upload(
+        file: UploadFile = File(...),
+        padding_mm: float = 2.0,
+        fold_divisor: float = 2.0,
+        save_raw: bool = True,
+    ) -> CaptureResponse:
+        image = await _decode_uploaded_image(file)
+        try:
+            return agent.scan_from_image(
+                image,
+                padding_mm=padding_mm,
+                fold_divisor=fold_divisor,
+                save_raw=save_raw,
+            )
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/captures/{capture_id}/rotate", response_model=RotateResponse)
+    def post_capture_rotate(
+        capture_id: str,
+        body: RotateRequest | None = None,
+    ) -> RotateResponse:
+        req = body or RotateRequest()
+        try:
+            return agent.rotate_capture(capture_id, clockwise=req.clockwise)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/captures/{capture_id}/{variant}")
+    def get_capture_image(capture_id: str, variant: str) -> FileResponse:
+        try:
+            path = agent.get_capture_image_path(capture_id, variant)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return FileResponse(path, media_type="image/jpeg")
+
+    return app

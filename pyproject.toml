@@ -9,9 +9,17 @@ description = "Desktop camera preview and high-resolution capture tool for Szalv
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi",
     "numpy",
     "opencv-python",
     "PySide6",
+    "python-multipart",
+    "uvicorn[standard]",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx",
 ]
 
 [project.gui-scripts]
