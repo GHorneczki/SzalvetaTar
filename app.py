@@ -1,20 +1,21 @@
+from __future__ import annotations
+
+from pathlib import Path
 import sys
 
-from PySide6.QtWidgets import QApplication
 
-from gui.main_window import MainWindow
+def _ensure_src_on_path() -> None:
+    src_dir = Path(__file__).resolve().parent / "src"
+    src_str = str(src_dir)
+    if src_dir.is_dir() and src_str not in sys.path:
+        sys.path.insert(0, src_str)
 
 
 def main() -> int:
-    app = QApplication(sys.argv)
+    _ensure_src_on_path()
+    from szalvetatar.__main__ import main as package_main
 
-    app.setApplicationName("SzalvétaTár")
-    app.setOrganizationName("SzalvetaTar")
-
-    window = MainWindow()
-    window.show()
-
-    return app.exec()
+    return package_main()
 
 
 if __name__ == "__main__":

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import cv2
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -18,40 +17,55 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from camera.camera_service import (
+from szalvetatar.camera import (
     CameraError,
     CameraService,
+)
+from szalvetatar.config import (
+    CAPTURES_DIR,
+    DEFAULT_CAMERA_INDEX,
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH,
+    PHOTO_HEIGHT,
+    PHOTO_JPEG_QUALITY,
+    PHOTO_STABILIZATION_FRAMES,
+    PHOTO_WIDTH,
+    PREVIEW_FPS,
+    PREVIEW_HEIGHT,
+    PREVIEW_INTERVAL_MS,
+    PREVIEW_WIDTH,
+    WINDOW_TITLE,
 )
 
 
 class MainWindow(QMainWindow):
     # Preview mód
-    PREVIEW_WIDTH = 1600
-    PREVIEW_HEIGHT = 1200
-    PREVIEW_FPS = 30
+    PREVIEW_WIDTH = PREVIEW_WIDTH
+    PREVIEW_HEIGHT = PREVIEW_HEIGHT
+    PREVIEW_FPS = PREVIEW_FPS
 
     # Fotó mód
-    PHOTO_WIDTH = 3264
-    PHOTO_HEIGHT = 2448
+    PHOTO_WIDTH = PHOTO_WIDTH
+    PHOTO_HEIGHT = PHOTO_HEIGHT
 
     # kb. 30 FPS
-    PREVIEW_INTERVAL_MS = 33
+    PREVIEW_INTERVAL_MS = PREVIEW_INTERVAL_MS
 
     def __init__(self) -> None:
         super().__init__()
 
         self.setWindowTitle(
-            "SzalvétaTár - Kamera teszt"
+            WINDOW_TITLE
         )
 
-        self.resize(1300, 900)
+        self.resize(
+            DEFAULT_WINDOW_WIDTH,
+            DEFAULT_WINDOW_HEIGHT,
+        )
 
         self.camera = CameraService()
 
-        self.capture_directory = (
-            Path(__file__).resolve().parent.parent
-            / "captures"
-        )
+        self.capture_directory = CAPTURES_DIR
 
         self.timer = QTimer(self)
         self.timer.setInterval(
@@ -106,7 +120,7 @@ class MainWindow(QMainWindow):
         )
 
         # A teszt alapján ez a megfelelő kamera.
-        self.camera_selector.setValue(1)
+        self.camera_selector.setValue(DEFAULT_CAMERA_INDEX)
 
         self.camera_selector.setFixedWidth(80)
 
@@ -390,8 +404,6 @@ class MainWindow(QMainWindow):
 
         # A státuszsor frissüljön a
         # blokkoló kameraművelet előtt.
-        from PySide6.QtWidgets import QApplication
-
         QApplication.processEvents()
 
         photo = None
@@ -404,7 +416,7 @@ class MainWindow(QMainWindow):
                 self.camera.capture_high_resolution(
                     width=self.PHOTO_WIDTH,
                     height=self.PHOTO_HEIGHT,
-                    stabilization_frames=8,
+                    stabilization_frames=PHOTO_STABILIZATION_FRAMES,
                 )
             )
 
@@ -416,7 +428,7 @@ class MainWindow(QMainWindow):
                 self.camera.save_image(
                     photo,
                     self.capture_directory,
-                    jpeg_quality=95,
+                    jpeg_quality=PHOTO_JPEG_QUALITY,
                 )
             )
 
@@ -456,7 +468,7 @@ class MainWindow(QMainWindow):
     def restore_preview_mode(self) -> None:
         """
         Fotózás után visszaállítjuk
-        az 1280 × 720 preview módot.
+        a preview módot.
         """
 
         try:

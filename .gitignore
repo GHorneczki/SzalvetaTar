@@ -1,1 +1,46 @@
-/captures
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Packaging & build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+
+# Testing, coverage & lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# IDEs & editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local logs & environment files
+*.log
+.env
+.env.*
+
+# App runtime output
+/captures/
