@@ -1,0 +1,13 @@
+services:
+  szalvetatar:
+    build: .
+    container_name: szalvetatar
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      SZALVETATAR_DATA_DIR: /data
+      SZALVETATAR_CAMERA_AGENT_URL: "http://192.168.1.50:8001"
+      SZALVETATAR_STATIC_DIR: /app/frontend/dist
+    volumes:
+      - ./data:/data

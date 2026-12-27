@@ -16,6 +16,7 @@ from szalvetatar.agent.schemas import (
     CaptureRequest,
     CaptureResponse,
     HealthResponse,
+    RecropRequest,
     ReferenceResponse,
     RotateRequest,
     RotateResponse,
@@ -83,11 +84,16 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
         return agent.close_camera()
 
     @app.get("/stream")
-    def get_stream() -> StreamingResponse:
+    def get_stream(view: str = "full") -> StreamingResponse:
+        if view not in {"full", "mat"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Érvénytelen view paraméter (engedélyezett: 'full', 'mat').",
+            )
         if not agent.camera.is_open:
             raise HTTPException(status_code=503, detail="A kamera nincs megnyitva.")
         return StreamingResponse(
-            agent.iter_mjpeg_frames(),
+            agent.iter_mjpeg_frames(view=view),
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={
                 "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -160,6 +166,23 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
                 fold_divisor=fold_divisor,
                 save_raw=save_raw,
             )
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/captures/{capture_id}/recrop", response_model=CaptureResponse)
+    def post_capture_recrop(
+        capture_id: str,
+        body: RecropRequest,
+    ) -> CaptureResponse:
+        try:
+            return agent.recrop_capture(
+                capture_id=capture_id,
+                quad_norm=body.quad_norm,
+                rotation_deg=body.rotation_deg,
+                fold_divisor=body.fold_divisor,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except VisionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

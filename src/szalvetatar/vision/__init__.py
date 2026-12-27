@@ -11,6 +11,7 @@ from szalvetatar.vision.pipeline import VisionPipeline
 from szalvetatar.vision.transform import (
     crop_and_deskew_napkin,
     detect_black_mat_roi,
+    expand_quad,
     order_quad_points,
     rectify_board,
     rotate_90,
@@ -28,6 +29,7 @@ __all__ = [
     "detect_charuco",
     "detect_napkin",
     "detect_napkin_with_mask",
+    "expand_quad",
     "order_quad_points",
     "rectify_board",
     "rotate_90",

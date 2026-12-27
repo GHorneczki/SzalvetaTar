@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import zipfile
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import cv2
+from fastapi.testclient import TestClient
+import httpx
+from openpyxl import Workbook
+
+from szalvetatar.agent import AgentManager, create_app as create_agent_app
+from szalvetatar.server import create_server_app
+from szalvetatar.storage import CatalogRepository, Database, import_boxes_from_excel
+from tests.test_agent import FakeCameraService
+
+DATA_DIR = REPO_ROOT / "tests" / "data"
+
+
+class ServerApiTests(unittest.TestCase):
+    def test_end_to_end_scan_commit_search_box_events_and_export(self) -> None:
+        charuco_img = cv2.imread(str(DATA_DIR / "charuco.jpg"), cv2.IMREAD_COLOR)
+        empty_img = cv2.imread(str(DATA_DIR / "empty_felt_mat.jpg"), cv2.IMREAD_COLOR)
+        napkin1_img = cv2.imread(str(DATA_DIR / "napkin1.jpg"), cv2.IMREAD_COLOR)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            agent_mgr = AgentManager(
+                camera=FakeCameraService([charuco_img, empty_img, napkin1_img]),
+                state_dir=tmp / "agent",
+            )
+            agent_app = create_agent_app(manager=agent_mgr)
+            agent_client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=agent_app),
+                base_url="http://agent",
+            )
+            server_app = create_server_app(
+                data_dir=tmp / "nas",
+                static_dir=tmp / "no_static",
+                agent_client=agent_client,
+            )
+
+            with TestClient(server_app) as client:
+                # Seed boxes
+                client.post(
+                    "/api/boxes",
+                    json={
+                        "code": "126",
+                        "shelf_side": "Jobb oldali polc",
+                        "shelf_row": 3,
+                        "size_category": "18",
+                        "material": "T",
+                        "symmetry": "4E",
+                        "border_codes": "VVT",
+                        "themes": "Karácsony",
+                    },
+                )
+                client.post(
+                    "/api/boxes",
+                    json={
+                        "code": "129",
+                        "shelf_side": "Jobb oldali polc",
+                        "shelf_row": 3,
+                        "size_category": "18",
+                        "material": "T",
+                        "symmetry": "4E",
+                        "border_codes": "VVT",
+                        "themes": "Virág",
+                    },
+                )
+
+                # Scanner status & open
+                st = client.get("/api/scanner/status")
+                self.assertEqual(st.status_code, 200)
+                self.assertTrue(st.json()["online"])
+
+                self.assertEqual(
+                    client.post("/api/scanner/camera/open", json={"camera_index": 1}).status_code,
+                    200,
+                )
+                self.assertEqual(client.post("/api/scanner/calibrate").status_code, 200)
+                self.assertEqual(client.post("/api/scanner/reference").status_code, 200)
+
+                cap_resp = client.post("/api/scanner/capture", json={"padding_mm": 2.0})
+                self.assertEqual(cap_resp.status_code, 200)
+                cap = cap_resp.json()
+                self.assertEqual(cap["suggested_size_category"], "18")
+
+                # Box suggestion ranks 126 first for Christmas 18T 4E VVT
+                sug = client.get(
+                    "/api/boxes/suggest",
+                    params={
+                        "size_category": "18",
+                        "material": "T",
+                        "symmetry": "4E",
+                        "border_code": "VVT",
+                        "tags": ["Karácsony"],
+                    },
+                )
+                self.assertEqual(sug.status_code, 200)
+                self.assertEqual(sug.json()["items"][0]["code"], "126")
+
+                # Commit scan into NAS DB + MediaStore
+                commit_resp = client.post(
+                    "/api/scanner/commit",
+                    json={
+                        "capture_id": cap["capture_id"],
+                        "name": "Arany csillagos karácsonyi",
+                        "notes": "Fehér alapon arany csillagok",
+                        "width_mm": cap["folded_width_cm"] * 10.0,
+                        "height_mm": cap["folded_height_cm"] * 10.0,
+                        "size_category": "18",
+                        "shape": cap["shape"],
+                        "material": "T",
+                        "symmetry": "4E",
+                        "border_code": "VVT",
+                        "rotation_deg": cap["rotation_deg"],
+                        "box_code": "126",
+                        "tags": ["Karácsony", "Csillag", "Fehér"],
+                        "quad_norm": cap["quad_norm"],
+                    },
+                )
+                self.assertEqual(commit_resp.status_code, 201)
+                saved = commit_resp.json()
+                nid = saved["id"]
+                self.assertEqual(saved["box_code"], "126")
+                self.assertEqual(saved["status"], "in_box")
+                self.assertEqual(len(saved["box_events"]), 1)
+
+                # Serve thumbnail & cropped media
+                thumb_resp = client.get(f"/api/media/{saved['thumbnail_path']}")
+                self.assertEqual(thumb_resp.status_code, 200)
+                self.assertEqual(thumb_resp.headers["content-type"], "image/jpeg")
+
+                # Diacritic-insensitive FTS5 search ("karacsony" matches "Karácsony")
+                search = client.get("/api/napkins", params={"q": "karacsony"})
+                self.assertEqual(search.status_code, 200)
+                self.assertEqual(search.json()["total"], 1)
+                self.assertEqual(search.json()["items"][0]["id"], nid)
+
+                # Multi-tag AND / OR filtering
+                and_ok = client.get(
+                    "/api/napkins",
+                    params=[("tags", "Karácsony"), ("tags", "Csillag"), ("tag_mode", "and")],
+                )
+                self.assertEqual(and_ok.json()["total"], 1)
+                and_miss = client.get(
+                    "/api/napkins",
+                    params=[("tags", "Karácsony"), ("tags", "Halloween"), ("tag_mode", "and")],
+                )
+                self.assertEqual(and_miss.json()["total"], 0)
+                or_ok = client.get(
+                    "/api/napkins",
+                    params=[("tags", "Karácsony"), ("tags", "Halloween"), ("tag_mode", "or")],
+                )
+                self.assertEqual(or_ok.json()["total"], 1)
+
+                # Remove napkin from box -> updates status and logs box_event
+                upd = client.patch(
+                    f"/api/napkins/{nid}",
+                    json={"box_code": None, "box_event_note": "Kivéve ajándékozáshoz"},
+                )
+                self.assertEqual(upd.status_code, 200)
+                self.assertEqual(upd.json()["status"], "removed")
+                self.assertIsNone(upd.json()["box_code"])
+                self.assertEqual(upd.json()["box_events"][0]["event_type"], "removed")
+                self.assertEqual(upd.json()["box_events"][0]["from_box"], "126")
+
+                # Move back into box 129
+                upd2 = client.patch(f"/api/napkins/{nid}", json={"box_code": "129"})
+                self.assertEqual(upd2.status_code, 200)
+                self.assertEqual(upd2.json()["status"], "in_box")
+                self.assertEqual(upd2.json()["box_events"][0]["event_type"], "placed")
+
+                # Re-crop saved napkin from stored mat image
+                recrop = client.post(
+                    f"/api/napkins/{nid}/recrop",
+                    json={
+                        "quad_norm": [[0.15, 0.15], [0.85, 0.15], [0.85, 0.85], [0.15, 0.85]],
+                        "rotation_deg": 90,
+                    },
+                )
+                self.assertEqual(recrop.status_code, 200)
+                self.assertEqual(recrop.json()["rotation_deg"], 90)
+
+                # Export ZIP
+                exp = client.post("/api/export/zip", json={"ids": [nid]})
+                self.assertEqual(exp.status_code, 200)
+                with zipfile.ZipFile(BytesIO(exp.content)) as zf:
+                    names = zf.namelist()
+                    self.assertIn("katalogus.csv", names)
+                    self.assertIn("katalogus.json", names)
+                    self.assertTrue(any(n.startswith("images/") for n in names))
+
+                # Full backup ZIP
+                bak = client.get("/api/export/backup")
+                self.assertEqual(bak.status_code, 200)
+                with zipfile.ZipFile(BytesIO(bak.content)) as zf:
+                    self.assertIn("szalvetatar.db", zf.namelist())
+
+                # Delete napkin removes DB row and files
+                del_resp = client.delete(f"/api/napkins/{nid}")
+                self.assertEqual(del_resp.status_code, 200)
+                self.assertEqual(client.get(f"/api/napkins/{nid}").status_code, 404)
+
+    def test_excel_importer_flat_fallback(self) -> None:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Dobozok"
+        ws.append(["code", "size_category", "material", "symmetry", "border_codes", "themes", "shelf_side", "shelf_row"])
+        ws.append(["012", "18", "N", "2+2Á", "VNT", "Karácsony, Virág", "Jobb oldali polc", 6])
+        buf = BytesIO()
+        wb.save(buf)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = Database(Path(tmpdir) / "test.db")
+            db.initialize(seed_tags=True)
+            repo = CatalogRepository(db)
+            stats = import_boxes_from_excel(buf.getvalue(), repo)
+            self.assertEqual(stats["boxes_imported"], 1)
+            box = repo.get_box("012")
+            self.assertIsNotNone(box)
+            self.assertEqual(box["size_category"], "18")
+            self.assertEqual(box["material"], "N")
+            self.assertEqual(box["shelf_row"], 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

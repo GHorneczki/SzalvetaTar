@@ -144,14 +144,15 @@ class AgentApiTests(unittest.TestCase):
                 self.assertEqual(r.json()["fourcc"], "MJPG")
 
                 # Verify MJPEG frame chunk formatting (opening & trailing boundary)
-                first_chunk = next(manager.iter_mjpeg_frames(timeout_s=2.0))
+                first_chunk = next(manager.iter_mjpeg_frames(view="full", timeout_s=2.0))
                 self.assertTrue(first_chunk.startswith(b"--frame\r\n"))
                 self.assertIn(b"\xff\xd8", first_chunk)
                 self.assertIn(b"\xff\xd9", first_chunk)
                 self.assertTrue(first_chunk.endswith(b"\r\n--frame\r\n"))
 
-                # Verify /stream anti-buffering headers on the response
-                with client.stream("GET", "/stream") as stream_resp:
+                # Verify /stream anti-buffering headers and view parameter validation
+                self.assertEqual(client.get("/stream?view=invalid").status_code, 400)
+                with client.stream("GET", "/stream?view=full") as stream_resp:
                     self.assertEqual(stream_resp.status_code, 200)
                     self.assertIn(
                         "no-store", stream_resp.headers.get("cache-control", "")
@@ -172,6 +173,13 @@ class AgentApiTests(unittest.TestCase):
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(len(r.json()["mat_roi_mm"]), 4)
 
+                # Verify calibrated mat stream view returns a valid square JPEG
+                mat_chunk = next(manager.iter_mjpeg_frames(view="mat", timeout_s=2.0))
+                self.assertTrue(mat_chunk.startswith(b"--frame\r\n"))
+                self.assertIn(b"\xff\xd8", mat_chunk)
+                self.assertIn(b"\xff\xd9", mat_chunk)
+                self.assertTrue(mat_chunk.endswith(b"\r\n--frame\r\n"))
+
                 # Capture square Christmas napkin (napkin1.jpg)
                 r = client.post("/capture", json={"padding_mm": 2.0, "save_raw": True})
                 self.assertEqual(r.status_code, 200)
@@ -179,6 +187,13 @@ class AgentApiTests(unittest.TestCase):
                 self.assertEqual(cap1["shape"], "szögletes")
                 self.assertEqual(cap1["suggested_size_category"], "18")
                 self.assertIsNotNone(cap1["raw_url"])
+                self.assertTrue(cap1["mat_url"].endswith("/mat"))
+                self.assertEqual(len(cap1["quad_norm"]), 4)
+
+                # Fetch mat image
+                mat_resp = client.get(cap1["mat_url"])
+                self.assertEqual(mat_resp.status_code, 200)
+                self.assertEqual(mat_resp.headers["content-type"], "image/jpeg")
 
                 # Fetch cropped JPEG
                 img_resp = client.get(cap1["cropped_url"])
@@ -196,6 +211,18 @@ class AgentApiTests(unittest.TestCase):
                 self.assertEqual(rot.status_code, 200)
                 self.assertEqual(rot.json()["width"], orig_h)
                 self.assertEqual(rot.json()["height"], orig_w)
+
+                # Interactive corner recrop
+                recrop = client.post(
+                    f"/captures/{cap1['capture_id']}/recrop",
+                    json={
+                        "quad_norm": [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]],
+                        "rotation_deg": 90,
+                    },
+                )
+                self.assertEqual(recrop.status_code, 200)
+                self.assertEqual(recrop.json()["rotation_deg"], 90)
+                self.assertGreater(recrop.json()["folded_width_cm"], 10.0)
 
                 # Capture shaped lemon napkin (napkin2.jpg)
                 r = client.post("/capture", json={"padding_mm": 2.0, "save_raw": False})

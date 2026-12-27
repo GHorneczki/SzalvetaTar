@@ -44,3 +44,8 @@ desktop.ini
 
 # App runtime output
 /captures/
+/data/
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/

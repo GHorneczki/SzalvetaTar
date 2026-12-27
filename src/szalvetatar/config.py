@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 APP_NAME = "SzalvétaTár"
@@ -72,5 +73,18 @@ AGENT_STREAM_FPS = 20
 AGENT_STREAM_MAX_WIDTH = 800
 AGENT_STREAM_JPEG_QUALITY = 70
 AGENT_STATE_DIR = CAPTURES_DIR / "agent_state"
+
+# NAS Core Server (Phase 3)
+SERVER_HOST = "0.0.0.0"
+SERVER_PORT = 8000
+DATA_DIR = Path(os.environ.get("SZALVETATAR_DATA_DIR", str(PROJECT_ROOT / "data")))
+CAMERA_AGENT_URL = os.environ.get(
+    "SZALVETATAR_CAMERA_AGENT_URL", f"http://127.0.0.1:{AGENT_PORT}"
+)
+FRONTEND_DIST_DIR = Path(
+    os.environ.get("SZALVETATAR_STATIC_DIR", str(PROJECT_ROOT / "frontend" / "dist"))
+)
+THUMBNAIL_MAX_PX = 400
+
 
 

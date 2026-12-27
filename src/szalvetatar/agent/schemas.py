@@ -66,8 +66,17 @@ class CaptureResponse(BaseModel):
     confidence: float
     notes: list[str]
     cropped_url: str
+    mat_url: str
     overlay_url: str
     raw_url: str | None = None
+    quad_norm: list[list[float]]
+    rotation_deg: int = 0
+
+
+class RecropRequest(BaseModel):
+    quad_norm: list[list[float]] = Field(min_length=4, max_length=4)
+    rotation_deg: int = 0
+    fold_divisor: float = Field(default=DEFAULT_FOLD_DIVISOR, gt=0.0)
 
 
 class RotateRequest(BaseModel):

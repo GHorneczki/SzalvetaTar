@@ -10,8 +10,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi",
+    "httpx",
     "numpy",
     "opencv-python",
+    "openpyxl",
     "PySide6",
     "python-multipart",
     "uvicorn[standard]",

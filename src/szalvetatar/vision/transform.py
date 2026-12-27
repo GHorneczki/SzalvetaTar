@@ -159,7 +159,7 @@ def order_quad_points(pts: np.ndarray) -> np.ndarray:
     return ordered.astype(np.float32)
 
 
-def _expand_quad(quad_px: np.ndarray, padding_px: float) -> np.ndarray:
+def expand_quad(quad_px: np.ndarray, padding_px: float) -> np.ndarray:
     """Expand a 4-point quad outward from its center by padding_px along edge normals."""
     if padding_px <= 0:
         return quad_px.astype(np.float32)
@@ -186,7 +186,7 @@ def crop_and_deskew_napkin(
 ) -> np.ndarray:
     """Perspective-warp and crop the detected napkin into an upright rectangle."""
     padding_px = max(0.0, float(padding_mm) * px_per_mm)
-    src = _expand_quad(detection.quad_px, padding_px)
+    src = expand_quad(detection.quad_px, padding_px)
 
     out_w = max(1, int(round((detection.unfolded_width_mm + 2.0 * padding_mm) * px_per_mm)))
     out_h = max(1, int(round((detection.unfolded_height_mm + 2.0 * padding_mm) * px_per_mm)))
