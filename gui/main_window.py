@@ -26,7 +26,7 @@ from camera.camera_service import (
 
 class MainWindow(QMainWindow):
     # Preview mód
-    PREVIEW_WIDTH = 1600
+    PREVIEW_WIDTH = 1800
     PREVIEW_HEIGHT = 1200
     PREVIEW_FPS = 30
 
