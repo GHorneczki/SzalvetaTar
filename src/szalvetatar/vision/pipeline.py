@@ -75,6 +75,8 @@ class VisionPipeline:
             origin_x_mm=origin_x_mm,
             origin_y_mm=origin_y_mm,
             inset_mm=inset_mm,
+            min_grid_width_mm=self.calibration.board_spec.grid_width_mm,
+            min_grid_height_mm=self.calibration.board_spec.grid_height_mm,
         )
         self.empty_mat_rectified = rectified
         self.origin_x_mm = origin_x_mm

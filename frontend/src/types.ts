@@ -10,6 +10,9 @@ export interface ScannerStatus {
   stream_fps?: number;
   calibrated: boolean;
   has_empty_mat_reference: boolean;
+  exposure_auto?: boolean;
+  exposure_value?: number | null;
+  capturing?: boolean;
 }
 
 export interface CalibrationResult {

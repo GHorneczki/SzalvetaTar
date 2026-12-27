@@ -7,6 +7,7 @@ import uvicorn
 
 from szalvetatar.agent.app import create_app
 from szalvetatar.agent.manager import AgentManager
+from szalvetatar.camera.service import CameraError
 from szalvetatar.config import (
     AGENT_HOST,
     AGENT_PORT,
@@ -49,11 +50,14 @@ def main(argv: list[str] | None = None) -> int:
 
     manager = AgentManager()
     if args.auto_open:
-        manager.open_camera(
-            camera_index=args.camera_index,
-            width=args.preview_width,
-            height=args.preview_height,
-        )
+        try:
+            manager.open_camera(
+                camera_index=args.camera_index,
+                width=args.preview_width,
+                height=args.preview_height,
+            )
+        except CameraError as exc:
+            print(f"FIGYELEM: {exc}", file=sys.stderr)
 
     app = create_app(manager=manager)
     uvicorn.run(app, host=args.host, port=args.port)

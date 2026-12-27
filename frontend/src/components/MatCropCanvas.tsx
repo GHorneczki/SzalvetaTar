@@ -27,18 +27,37 @@ export default function MatCropCanvas({
   const draggingIndexRef = useRef<number | null>(null);
   const latestQuadRef = useRef<QuadNorm>(quad);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const [imgSize, setImgSize] = useState<{ w: number; h: number }>({ w: 1000, h: 1000 });
 
   useEffect(() => {
     latestQuadRef.current = quad;
   }, [quad]);
 
-  const toNorm = useCallback((clientX: number, clientY: number): [number, number] | null => {
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    return [clamp01((clientX - rect.left) / rect.width), clamp01((clientY - rect.top) / rect.height)];
-  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    const im = new Image();
+    im.onload = () => {
+      if (!cancelled && im.naturalWidth > 0 && im.naturalHeight > 0) {
+        setImgSize({ w: im.naturalWidth, h: im.naturalHeight });
+      }
+    };
+    im.src = matUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [matUrl]);
+
+  const toNorm = useCallback(
+    (clientX: number, clientY: number): [number, number] | null => {
+      const svg = svgRef.current;
+      if (!svg) return null;
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return null;
+      const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+      return [clamp01(pt.x / imgSize.w), clamp01(pt.y / imgSize.h)];
+    },
+    [imgSize.h, imgSize.w],
+  );
 
   const handlePointerDown = useCallback(
     (index: number, e: ReactPointerEvent<SVGCircleElement>) => {
@@ -80,9 +99,10 @@ export default function MatCropCanvas({
     [onCommit],
   );
 
-  const pts = quad.map(([u, v]) => [u * 1000, v * 1000] as const);
+  const pts = quad.map(([u, v]) => [u * imgSize.w, v * imgSize.h] as const);
   const polyPoints = pts.map(([x, y]) => `${x},${y}`).join(" ");
-  const maskPath = `M 0 0 H 1000 V 1000 H 0 Z M ${pts[0][0]} ${pts[0][1]} L ${pts[1][0]} ${pts[1][1]} L ${pts[2][0]} ${pts[2][1]} L ${pts[3][0]} ${pts[3][1]} Z`;
+  const maskPath = `M 0 0 H ${imgSize.w} V ${imgSize.h} H 0 Z M ${pts[0][0]} ${pts[0][1]} L ${pts[1][0]} ${pts[1][1]} L ${pts[2][0]} ${pts[2][1]} L ${pts[3][0]} ${pts[3][1]} Z`;
+  const unit = Math.max(imgSize.w, imgSize.h) / 1000;
 
   // Highlight which edge becomes the top edge after applying rotationDeg
   const normRot = ((rotationDeg % 360) + 360) % 360;
@@ -91,51 +111,63 @@ export default function MatCropCanvas({
   const topB = pts[(topEdgeIndex + 1) % 4];
 
   return (
-    <div className="crop-svg-frame">
-      <img className="stage-media" src={matUrl} alt="Rögzített filc kép" draggable={false} />
-      <svg
-        ref={svgRef}
-        className="crop-svg-overlay"
-        viewBox="0 0 1000 1000"
+    <svg
+      ref={svgRef}
+      className="crop-svg-canvas"
+      viewBox={`0 0 ${imgSize.w} ${imgSize.h}`}
+      preserveAspectRatio="xMidYMid meet"
+      aria-label="Vágókeret szerkesztő"
+    >
+      <image
+        href={matUrl}
+        x={0}
+        y={0}
+        width={imgSize.w}
+        height={imgSize.h}
         preserveAspectRatio="none"
-        aria-label="Vágókeret szerkesztő"
-      >
-        <path d={maskPath} fill="rgba(0, 0, 0, 0.56)" fillRule="evenodd" />
-        <polygon
-          points={polyPoints}
-          fill="none"
-          stroke="#ffffff"
-          strokeWidth={3}
-          vectorEffect="non-scaling-stroke"
-        />
-        <line
-          x1={topA[0]}
-          y1={topA[1]}
-          x2={topB[0]}
-          y2={topB[1]}
-          stroke="#22c55e"
-          strokeWidth={4}
-          vectorEffect="non-scaling-stroke"
-        />
-        {pts.map(([x, y], i) => (
-          <g key={i}>
-            <circle
-              cx={x}
-              cy={y}
-              r={draggingIndex === i ? 24 : 18}
-              fill="rgba(255, 255, 255, 0.92)"
-              stroke="#18181b"
-              strokeWidth={2.5}
-              vectorEffect="non-scaling-stroke"
-              style={{ cursor: disabled ? "default" : "grab" }}
-              onPointerDown={(e) => handlePointerDown(i, e)}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-            />
-          </g>
-        ))}
-      </svg>
-    </div>
+      />
+      <path d={maskPath} fill="rgba(0, 0, 0, 0.56)" fillRule="evenodd" />
+      <polygon
+        points={polyPoints}
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth={2.5}
+        vectorEffect="non-scaling-stroke"
+      />
+      <line
+        x1={topA[0]}
+        y1={topA[1]}
+        x2={topB[0]}
+        y2={topB[1]}
+        stroke="#22c55e"
+        strokeWidth={4}
+        vectorEffect="non-scaling-stroke"
+      />
+      {pts.map(([x, y], i) => (
+        <g key={i}>
+          <circle
+            cx={x}
+            cy={y}
+            r={30 * unit}
+            fill="transparent"
+            style={{ cursor: disabled ? "default" : "grab" }}
+            onPointerDown={(e) => handlePointerDown(i, e)}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+          />
+          <circle
+            cx={x}
+            cy={y}
+            r={(draggingIndex === i ? 17 : 13) * unit}
+            fill="rgba(255, 255, 255, 0.94)"
+            stroke="#18181b"
+            strokeWidth={2.5}
+            vectorEffect="non-scaling-stroke"
+            pointerEvents="none"
+          />
+        </g>
+      ))}
+    </svg>
   );
 }

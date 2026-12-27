@@ -226,21 +226,14 @@ button:disabled {
 }
 
 /* Interactive crop canvas */
-.crop-svg-frame {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 100%;
-  max-height: 100%;
-}
-
-.crop-svg-overlay {
-  position: absolute;
-  inset: 0;
+.crop-svg-canvas {
   width: 100%;
   height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
   touch-action: none;
+  user-select: none;
 }
 
 /* Right panel */
@@ -866,8 +859,9 @@ tr:hover td {
   }
 
   .stage-canvas-wrap {
-    min-height: 300px;
-    max-height: 60vh;
+    height: 52vh;
+    min-height: 280px;
+    max-height: 65vh;
   }
 
   .side-pane {

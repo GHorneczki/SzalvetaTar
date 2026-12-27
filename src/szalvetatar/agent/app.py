@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import cv2
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 import numpy as np
@@ -12,6 +14,7 @@ from szalvetatar import __version__
 from szalvetatar.agent.manager import AgentManager
 from szalvetatar.agent.schemas import (
     CalibrationResponse,
+    CameraExposureRequest,
     CameraOpenRequest,
     CaptureRequest,
     CaptureResponse,
@@ -83,17 +86,53 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
     def post_camera_close() -> HealthResponse:
         return agent.close_camera()
 
+    @app.post("/camera/exposure", response_model=HealthResponse)
+    def post_camera_exposure(body: CameraExposureRequest) -> HealthResponse:
+        try:
+            return agent.configure_exposure(
+                auto=body.auto,
+                exposure=body.exposure,
+                step=body.step,
+            )
+        except CameraError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     @app.get("/stream")
-    def get_stream(view: str = "full") -> StreamingResponse:
+    async def get_stream(
+        request: Request,
+        view: str = "full",
+        cid: str | None = None,
+    ) -> StreamingResponse:
         if view not in {"full", "mat"}:
             raise HTTPException(
                 status_code=400,
                 detail="Érvénytelen view paraméter (engedélyezett: 'full', 'mat').",
             )
-        if not agent.camera.is_open:
+        if not agent.health().camera_open:
             raise HTTPException(status_code=503, detail="A kamera nincs megnyitva.")
+
+        async def _stream_frames() -> AsyncIterator[bytes]:
+            epoch, token = agent.register_stream(view, cid)
+            try:
+                last_seq = -1
+                sent_first = False
+                while agent.is_stream_current(cid, epoch, token):
+                    if await request.is_disconnected():
+                        break
+                    chunk, last_seq, sent_first = await asyncio.to_thread(
+                        agent.wait_next_mjpeg_chunk,
+                        view,
+                        last_seq,
+                        sent_first,
+                        0.4,
+                    )
+                    if chunk is not None:
+                        yield chunk
+            finally:
+                agent.remove_stream_subscriber(view)
+
         return StreamingResponse(
-            agent.iter_mjpeg_frames(view=view),
+            _stream_frames(),
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={
                 "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",

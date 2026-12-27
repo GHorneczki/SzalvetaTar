@@ -19,6 +19,7 @@ from szalvetatar.vision import (
     VisionPipeline,
     build_charuco_board,
     calibrate_session,
+    detect_black_mat_roi,
     detect_napkin,
     rotate_90,
 )
@@ -214,6 +215,50 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(result.detection.folded_width_mm, 165.0, delta=3.5)
         self.assertGreater(result.cropped_image.shape[0], 600)
         self.assertGreater(result.cropped_image.shape[1], 600)
+
+    def test_detect_black_mat_roi_with_vignette_color_cast(self) -> None:
+        px_per_mm = 2.0
+        origin_mm = -35.0
+        canvas_px = int(round(520.0 * px_per_mm))
+        # Bright wood/tile border surrounding a dark felt mat [-15..465] mm.
+        img = np.full((canvas_px, canvas_px, 3), (225, 235, 240), dtype=np.uint8)
+        m0 = int(round((-15.0 - origin_mm) * px_per_mm))
+        m1 = int(round((465.0 - origin_mm) * px_per_mm))
+        yy, xx = np.mgrid[m0:m1, m0:m1]
+        cy = 0.5 * (m0 + m1)
+        cx = 0.5 * (m0 + m1)
+        r_norm = np.hypot(xx - cx, yy - cy) / (0.5 * (m1 - m0))
+        r_norm = np.clip(r_norm, 0.0, 1.0)
+        # Simulate dark felt (V ~ 48) with radial lens vignette color cast (B-R ~ 14 at edges,
+        # which blows HSV saturation up to ~75 while Lab chroma remains small).
+        base = 56.0 - 12.0 * r_norm
+        img[m0:m1, m0:m1, 0] = np.clip(base + 10.0 * r_norm, 0, 255).astype(np.uint8)  # B
+        img[m0:m1, m0:m1, 1] = np.clip(base + 2.0 * r_norm, 0, 255).astype(np.uint8)   # G
+        img[m0:m1, m0:m1, 2] = np.clip(base - 4.0 * r_norm, 0, 255).astype(np.uint8)   # R
+
+        roi = detect_black_mat_roi(
+            img,
+            px_per_mm=px_per_mm,
+            origin_x_mm=origin_mm,
+            origin_y_mm=origin_mm,
+        )
+        self.assertLess(roi[0], 0.0)
+        self.assertLess(roi[1], 0.0)
+        self.assertGreater(roi[2], 450.0)
+        self.assertGreater(roi[3], 450.0)
+
+        live_empty = REPO_ROOT / "captures" / "agent_state" / "empty_mat_rectified.jpg"
+        if live_empty.is_file():
+            live_img = cv2.imread(str(live_empty), cv2.IMREAD_COLOR)
+            if live_img is not None:
+                live_roi = detect_black_mat_roi(
+                    live_img,
+                    px_per_mm=5.0,
+                    origin_x_mm=-35.0,
+                    origin_y_mm=-35.0,
+                )
+                self.assertGreater(live_roi[2] - live_roi[0], 450.0)
+                self.assertGreater(live_roi[3] - live_roi[1], 450.0)
 
 
 if __name__ == "__main__":

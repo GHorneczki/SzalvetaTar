@@ -14,6 +14,7 @@ import type {
   ScannerStatus,
 } from "../types";
 import MatCropCanvas from "./MatCropCanvas";
+import MjpegStream, { STREAM_CLIENT_ID } from "./MjpegStream";
 import TagSelector from "./TagSelector";
 
 type ScanStep = "calibrate" | "reference" | "ready" | "review";
@@ -31,6 +32,7 @@ export default function ScanWorkspace({
 }: ScanWorkspaceProps) {
   const [step, setStep] = useState<ScanStep>("calibrate");
   const [busy, setBusy] = useState(false);
+  const [capturingCamera, setCapturingCamera] = useState(false);
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [streamKey, setStreamKey] = useState(0);
@@ -156,6 +158,7 @@ export default function ScanWorkspace({
 
   const handleCalibrate = async (uploadFile?: File) => {
     setBusy(true);
+    if (!uploadFile) setCapturingCamera(true);
     setError("");
     setNotice("");
     try {
@@ -166,12 +169,17 @@ export default function ScanWorkspace({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sikertelen kalibráció.");
     } finally {
+      if (!uploadFile) {
+        setCapturingCamera(false);
+        setStreamKey((k) => k + 1);
+      }
       setBusy(false);
     }
   };
 
   const handleReference = async (uploadFile?: File) => {
     setBusy(true);
+    if (!uploadFile) setCapturingCamera(true);
     setError("");
     setNotice("");
     try {
@@ -181,25 +189,37 @@ export default function ScanWorkspace({
         await api.captureReference();
       }
       await onRefreshStatus();
-      setStreamKey((k) => k + 1);
       setStep("ready");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nem sikerült rögzíteni a referenciaképet.");
     } finally {
+      if (!uploadFile) {
+        setCapturingCamera(false);
+        setStreamKey((k) => k + 1);
+      }
       setBusy(false);
     }
   };
 
   const handleCapture = async (uploadFile?: File) => {
     setBusy(true);
+    if (!uploadFile) setCapturingCamera(true);
     setError("");
     setNotice("");
+    let succeeded = false;
     try {
       const res = uploadFile ? await api.captureUpload(uploadFile) : await api.capture();
+      succeeded = true;
       applyCapture(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nem sikerült elkészíteni a képet.");
     } finally {
+      if (!uploadFile) {
+        setCapturingCamera(false);
+        if (!succeeded) {
+          setStreamKey((k) => k + 1);
+        }
+      }
       setBusy(false);
     }
   };
@@ -297,7 +317,7 @@ export default function ScanWorkspace({
   };
 
   const streamView = step === "ready" ? "mat" : "full";
-  const showLiveStream = step !== "review" && status.online && status.camera_open;
+  const showLiveStream = step !== "review" && !capturingCamera && status.online && status.camera_open;
 
   return (
     <main className="scan-workspace">
@@ -321,11 +341,14 @@ export default function ScanWorkspace({
                 alt="Kivágott szalvéta"
               />
             )
+          ) : capturingCamera ? (
+            <div className="stage-empty">
+              <span>Nagyfelbontású felvétel készítése...</span>
+            </div>
           ) : showLiveStream ? (
-            <img
-              key={`${streamView}-${streamKey}`}
+            <MjpegStream
               className="stage-media"
-              src={`/api/scanner/stream?view=${streamView}&k=${streamKey}`}
+              src={`/api/scanner/stream?view=${streamView}&cid=${STREAM_CLIENT_ID}&k=${streamKey}`}
               alt="Kamera élőkép"
             />
           ) : (
@@ -398,6 +421,7 @@ export default function ScanWorkspace({
                   <button
                     type="button"
                     className="btn-dark"
+                    disabled={busy}
                     onClick={() => setStreamKey((k) => k + 1)}
                   >
                     Frissítés
@@ -541,6 +565,11 @@ export default function ScanWorkspace({
 
           {step === "review" && capture && (
             <>
+              {(capture.confidence === 0 || capture.notes.length > 0) && (
+                <div className="muted" style={{ fontSize: 12, color: "var(--accent, #a16207)" }}>
+                  {capture.notes[0]}
+                </div>
+              )}
               <div className="field">
                 <div className="field-row">
                   <span className="field-label">Méret (összehajtva)</span>

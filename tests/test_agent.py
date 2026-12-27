@@ -31,6 +31,9 @@ class FakeCameraService:
         self._width = 1600
         self._height = 1200
         self._fps = 30.0
+        self._exposure_auto = True
+        self._exposure_value: float | None = -6.0
+        self.exposure_calls: list[tuple[str, float | bool | None]] = []
 
     @property
     def is_open(self) -> bool:
@@ -90,6 +93,30 @@ class FakeCameraService:
 
     def get_fps(self) -> float:
         return self._fps if self._open else 0.0
+
+    @property
+    def exposure_auto(self) -> bool:
+        return self._exposure_auto
+
+    @property
+    def exposure_value(self) -> float | None:
+        return self._exposure_value
+
+    def set_auto_exposure(self, enabled: bool = True) -> None:
+        self._exposure_auto = bool(enabled)
+        if enabled:
+            self._exposure_value = None
+        self.exposure_calls.append(("auto", bool(enabled)))
+
+    def lock_exposure(self, explicit_value: float | None = None) -> float | None:
+        self._exposure_auto = False
+        self._exposure_value = float(explicit_value) if explicit_value is not None else -6.0
+        self.exposure_calls.append(("lock", self._exposure_value))
+        return self._exposure_value
+
+    def adjust_exposure(self, step: int) -> float | None:
+        base = self._exposure_value if self._exposure_value is not None else -6.0
+        return self.lock_exposure(base + float(step))
 
     def flush_frames(self, count: int = 5, delay: float = 0.03) -> None:
         pass
@@ -160,13 +187,29 @@ class AgentApiTests(unittest.TestCase):
                     self.assertEqual(stream_resp.headers.get("x-accel-buffering"), "no")
                     stream_resp.close()
 
-                # Calibrate from ChArUco
+                # Calibrate from ChArUco (keeps native Auto-Exposure and Auto-WB active)
                 r = client.post("/calibrate")
                 self.assertEqual(r.status_code, 200)
                 cal = r.json()
                 self.assertEqual(cal["detected_markers"], 50)
                 self.assertEqual(cal["detected_corners"], 81)
                 self.assertLess(cal["reprojection_error_mm"], 1.0)
+                h_after_cal = client.get("/health").json()
+                self.assertTrue(h_after_cal["exposure_auto"])
+
+                # Exposure control endpoint still works when called explicitly
+                exp_step = client.post("/camera/exposure", json={"step": -1})
+                self.assertEqual(exp_step.status_code, 200)
+                self.assertFalse(exp_step.json()["exposure_auto"])
+                self.assertEqual(exp_step.json()["exposure_value"], -7.0)
+
+                exp_auto = client.post("/camera/exposure", json={"auto": True})
+                self.assertEqual(exp_auto.status_code, 200)
+                self.assertTrue(exp_auto.json()["exposure_auto"])
+
+                exp_lock = client.post("/camera/exposure", json={"auto": False})
+                self.assertEqual(exp_lock.status_code, 200)
+                self.assertFalse(exp_lock.json()["exposure_auto"])
 
                 # Empty mat reference
                 r = client.post("/reference")
@@ -255,6 +298,51 @@ class AgentApiTests(unittest.TestCase):
                     r = client.post("/capture/upload", files={"file": ("napkin1.jpg", f, "image/jpeg")})
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.json()["suggested_size_category"], "18")
+
+                # Empty dark mat upload falls back gracefully to manual 4-corner quad
+                with self.empty_path.open("rb") as f:
+                    fb = client.post("/capture/upload", files={"file": ("empty.jpg", f, "image/jpeg")})
+                self.assertEqual(fb.status_code, 200)
+                fb_data = fb.json()
+                self.assertEqual(fb_data["confidence"], 0.0)
+                self.assertEqual(len(fb_data["quad_norm"]), 4)
+                self.assertEqual(client.get(fb_data["mat_url"]).status_code, 200)
+                self.assertEqual(client.get(fb_data["cropped_url"]).status_code, 200)
+
+    def test_health_does_not_block_on_camera_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = AgentManager(camera=FakeCameraService([]), state_dir=Path(tmpdir))
+            app = create_app(manager=manager)
+            with TestClient(app) as client:
+                acquired = manager._camera_lock.acquire(timeout=1.0)
+                self.assertTrue(acquired)
+                try:
+                    r = client.get("/health")
+                    self.assertEqual(r.status_code, 200)
+                    self.assertEqual(r.json()["status"], "ok")
+                finally:
+                    manager._camera_lock.release()
+
+    def test_stream_supersedes_previous_client_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = AgentManager(camera=FakeCameraService([]), state_dir=Path(tmpdir))
+            manager._cached_camera_open = True
+            epoch1, token1 = manager.register_stream("full", "tab1")
+            self.assertTrue(manager.is_stream_current("tab1", epoch1, token1))
+
+            # Opening a second stream for the same client ID supersedes the first immediately.
+            epoch2, token2 = manager.register_stream("mat", "tab1")
+            self.assertFalse(manager.is_stream_current("tab1", epoch1, token1))
+            self.assertTrue(manager.is_stream_current("tab1", epoch2, token2))
+
+            # A different client ID stays independent.
+            epoch3, token3 = manager.register_stream("full", "tab2")
+            self.assertTrue(manager.is_stream_current("tab1", epoch2, token2))
+            self.assertTrue(manager.is_stream_current("tab2", epoch3, token3))
+
+            manager.remove_stream_subscriber("full")
+            manager.remove_stream_subscriber("mat")
+            manager.remove_stream_subscriber("full")
 
 
 if __name__ == "__main__":

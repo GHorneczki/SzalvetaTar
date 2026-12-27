@@ -21,6 +21,15 @@ class HealthResponse(BaseModel):
     stream_fps: float = 0.0
     calibrated: bool
     has_empty_mat_reference: bool
+    exposure_auto: bool = True
+    exposure_value: float | None = None
+    capturing: bool = False
+
+
+class CameraExposureRequest(BaseModel):
+    auto: bool | None = None
+    exposure: float | None = None
+    step: int | None = None
 
 
 class CameraOpenRequest(BaseModel):

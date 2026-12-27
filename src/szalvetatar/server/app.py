@@ -71,7 +71,11 @@ def create_server_app(
     def _get_client() -> httpx.AsyncClient:
         c = client_holder["client"]
         if c is None:
-            c = httpx.AsyncClient(base_url=agent_base, timeout=30.0)
+            c = httpx.AsyncClient(
+                base_url=agent_base,
+                timeout=30.0,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            )
             client_holder["client"] = c
         return c
 
@@ -197,26 +201,43 @@ def create_server_app(
     async def scanner_camera_close() -> Any:
         return await _proxy_json("POST", "/camera/close", timeout=10.0)
 
+    @app.post("/api/scanner/camera/exposure")
+    async def scanner_camera_exposure(request: Request) -> Any:
+        body: dict[str, Any] = {}
+        raw = await request.body()
+        if raw:
+            body = json.loads(raw)
+        return await _proxy_json("POST", "/camera/exposure", json_body=body, timeout=10.0)
+
     @app.get("/api/scanner/stream")
-    async def scanner_stream(view: str = "full") -> StreamingResponse:
+    async def scanner_stream(
+        request: Request,
+        view: str = "full",
+        cid: str | None = None,
+    ) -> StreamingResponse:
         if view not in {"full", "mat"}:
             raise HTTPException(
                 status_code=400,
                 detail="Érvénytelen view paraméter ('full' vagy 'mat').",
             )
         client = _get_client()
+        stream_params: dict[str, str] = {"view": view}
+        if cid:
+            stream_params["cid"] = cid
 
         async def _iter_chunks() -> AsyncIterator[bytes]:
             try:
                 async with client.stream(
                     "GET",
                     "/stream",
-                    params={"view": view},
-                    timeout=httpx.Timeout(connect=5.0, read=None, write=5.0, pool=5.0),
+                    params=stream_params,
+                    timeout=httpx.Timeout(connect=5.0, read=8.0, write=5.0, pool=5.0),
                 ) as resp:
                     if not resp.is_success:
                         return
                     async for chunk in resp.aiter_bytes():
+                        if await request.is_disconnected():
+                            break
                         yield chunk
             except httpx.HTTPError:
                 return
@@ -234,7 +255,7 @@ def create_server_app(
 
     @app.post("/api/scanner/calibrate")
     async def scanner_calibrate() -> Any:
-        return await _proxy_json("POST", "/calibrate", timeout=60.0)
+        return await _proxy_json("POST", "/calibrate", timeout=25.0)
 
     @app.post("/api/scanner/calibrate/upload")
     async def scanner_calibrate_upload(file: UploadFile = File(...)) -> Any:
@@ -242,7 +263,7 @@ def create_server_app(
 
     @app.post("/api/scanner/reference")
     async def scanner_reference() -> Any:
-        return await _proxy_json("POST", "/reference", timeout=60.0)
+        return await _proxy_json("POST", "/reference", timeout=25.0)
 
     @app.post("/api/scanner/reference/upload")
     async def scanner_reference_upload(file: UploadFile = File(...)) -> Any:
@@ -254,7 +275,7 @@ def create_server_app(
         raw = await request.body()
         if raw:
             body = json.loads(raw)
-        return await _proxy_json("POST", "/capture", json_body=body or {}, timeout=60.0)
+        return await _proxy_json("POST", "/capture", json_body=body or {}, timeout=25.0)
 
     @app.post("/api/scanner/capture/upload")
     async def scanner_capture_upload(

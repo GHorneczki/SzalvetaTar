@@ -11,7 +11,19 @@ import type {
 } from "./types";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init);
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
+  let resp: Response;
+  try {
+    resp = await fetch(url, { ...init, signal: init?.signal ?? controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("A kérés időtúllépés miatt megszakadt — ellenőrizd a kamerát.");
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
   if (!resp.ok) {
     let message = `HTTP ${resp.status}`;
     try {
@@ -43,6 +55,18 @@ export const api = {
   closeCamera(): Promise<ScannerStatus> {
     return requestJson<ScannerStatus>("/api/scanner/camera/close", {
       method: "POST",
+    });
+  },
+
+  setCameraExposure(payload: {
+    auto?: boolean;
+    exposure?: number;
+    step?: number;
+  }): Promise<ScannerStatus> {
+    return requestJson<ScannerStatus>("/api/scanner/camera/exposure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     });
   },
 

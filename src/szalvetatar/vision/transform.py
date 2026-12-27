@@ -72,31 +72,48 @@ def detect_black_mat_roi(
     origin_x_mm: float,
     origin_y_mm: float,
     inset_mm: float = 8.0,
+    min_grid_width_mm: float | None = 450.0,
+    min_grid_height_mm: float | None = 450.0,
 ) -> tuple[float, float, float, float]:
     """Detect the dark low-saturation felt scanning mat inside a rectified board canvas."""
     canvas_h, canvas_w = rectified_empty_mat_bgr.shape[:2]
-    gray = cv2.cvtColor(rectified_empty_mat_bgr, cv2.COLOR_BGR2GRAY)
-    hsv = cv2.cvtColor(rectified_empty_mat_bgr, cv2.COLOR_BGR2HSV)
-    sat = hsv[:, :, 1]
-    val = hsv[:, :, 2]
+    # Exclude exact black perspective-warp padding borders.
+    non_border = np.max(rectified_empty_mat_bgr, axis=2) > 4
+    lab = cv2.cvtColor(rectified_empty_mat_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    l_ch = lab[:, :, 0]
+    a_ch = lab[:, :, 1]
+    b_ch = lab[:, :, 2]
 
-    # Sample the guaranteed-mat central patch to stay resilient to auto-exposure.
-    cy, cx = canvas_h // 2, canvas_w // 2
-    half_patch = max(10, int(round(50.0 * px_per_mm)))
-    y0, y1 = max(0, cy - half_patch), min(canvas_h, cy + half_patch)
-    x0, x1 = max(0, cx - half_patch), min(canvas_w, cx + half_patch)
-    val_center = float(np.median(val[y0:y1, x0:x1]))
-    sat_center = float(np.median(sat[y0:y1, x0:x1]))
+    # Sample the broad guaranteed-mat interior [75..375] mm (falling back to central 50%).
+    sx0 = int(round((75.0 - origin_x_mm) * px_per_mm))
+    sx1 = int(round((375.0 - origin_x_mm) * px_per_mm))
+    sy0 = int(round((75.0 - origin_y_mm) * px_per_mm))
+    sy1 = int(round((375.0 - origin_y_mm) * px_per_mm))
+    if sx0 < 0 or sy0 < 0 or sx1 > canvas_w or sy1 > canvas_h or (sx1 - sx0) < 20 or (sy1 - sy0) < 20:
+        sx0, sx1 = canvas_w // 4, (3 * canvas_w) // 4
+        sy0, sy1 = canvas_h // 4, (3 * canvas_h) // 4
 
-    val_upper = min(195.0, val_center + max(35.0, 0.45 * val_center))
-    val_lower = max(6.0, val_center - max(40.0, 0.65 * val_center))
-    sat_upper = min(90.0, max(50.0, sat_center + 35.0))
+    patch_l = l_ch[sy0:sy1, sx0:sx1]
+    patch_a = a_ch[sy0:sy1, sx0:sx1]
+    patch_b = b_ch[sy0:sy1, sx0:sx1]
+
+    l_med = float(np.median(patch_l))
+    l_p5 = float(np.percentile(patch_l, 5))
+    l_p95 = float(np.percentile(patch_l, 95))
+    a_med = float(np.median(patch_a))
+    b_med = float(np.median(patch_b))
+
+    # CIE Lab chroma distance does not explode on dark felt under lens vignette color casts
+    # the way HSV saturation (max - min) / max does.
+    l_upper = min(205.0, max(l_p95 + 30.0, l_med + 35.0))
+    l_lower = max(4.0, min(l_p5 - 28.0, l_med * 0.35))
+    d_ab = np.hypot(a_ch - a_med, b_ch - b_med)
 
     mat_mask = (
-        (gray > 5)
-        & (val >= val_lower)
-        & (val <= val_upper)
-        & (sat <= sat_upper)
+        non_border
+        & (l_ch >= l_lower)
+        & (l_ch <= l_upper)
+        & (d_ab <= 26.0)
     ).astype(np.uint8) * 255
 
     ksize = max(3, int(round(3.0 * px_per_mm)) | 1)
@@ -108,6 +125,7 @@ def detect_black_mat_roi(
     if num_labels <= 1:
         raise VisionError("Nem sikerült felismerni a fekete filc hátteret a képen.")
 
+    cy, cx = canvas_h // 2, canvas_w // 2
     center_label = int(labels[cy, cx])
     if center_label == 0:
         # Fallback: pick largest non-background component.
@@ -129,21 +147,32 @@ def detect_black_mat_roi(
         min_y_px, max_y_px = int(valid_rows[0]), int(valid_rows[-1])
         min_x_px, max_x_px = int(valid_cols[0]), int(valid_cols[-1])
 
-    inset_px = inset_mm * px_per_mm
-    x_min_px = np.clip(min_x_px + inset_px, 0.0, canvas_w - 1.0)
-    x_max_px = np.clip(max_x_px - inset_px, 0.0, canvas_w - 1.0)
-    y_min_px = np.clip(min_y_px + inset_px, 0.0, canvas_h - 1.0)
-    y_max_px = np.clip(max_y_px - inset_px, 0.0, canvas_h - 1.0)
+    x0_mm = float(origin_x_mm + min_x_px / px_per_mm + inset_mm)
+    y0_mm = float(origin_y_mm + min_y_px / px_per_mm + inset_mm)
+    x1_mm = float(origin_x_mm + max_x_px / px_per_mm - inset_mm)
+    y1_mm = float(origin_y_mm + max_y_px / px_per_mm - inset_mm)
 
-    if x_max_px <= x_min_px or y_max_px <= y_min_px:
+    # Guarantee coverage of the known ChArUco board span so lighting hotspots never shrink ROI.
+    canvas_max_x_mm = float(origin_x_mm + (canvas_w - 1.0) / px_per_mm)
+    canvas_max_y_mm = float(origin_y_mm + (canvas_h - 1.0) / px_per_mm)
+    if min_grid_width_mm is not None and min_grid_width_mm > 20.0:
+        if origin_x_mm <= 10.0 and canvas_max_x_mm >= (float(min_grid_width_mm) - 10.0):
+            x0_mm = min(x0_mm, 10.0)
+            x1_mm = max(x1_mm, float(min_grid_width_mm) - 10.0)
+    if min_grid_height_mm is not None and min_grid_height_mm > 20.0:
+        if origin_y_mm <= 10.0 and canvas_max_y_mm >= (float(min_grid_height_mm) - 10.0):
+            y0_mm = min(y0_mm, 10.0)
+            y1_mm = max(y1_mm, float(min_grid_height_mm) - 10.0)
+
+    x0_mm = float(np.clip(x0_mm, origin_x_mm, canvas_max_x_mm))
+    x1_mm = float(np.clip(x1_mm, origin_x_mm, canvas_max_x_mm))
+    y0_mm = float(np.clip(y0_mm, origin_y_mm, canvas_max_y_mm))
+    y1_mm = float(np.clip(y1_mm, origin_y_mm, canvas_max_y_mm))
+
+    if x1_mm <= x0_mm or y1_mm <= y0_mm:
         raise VisionError("A felismert filc terület túl kicsi.")
 
-    return (
-        float(origin_x_mm + x_min_px / px_per_mm),
-        float(origin_y_mm + y_min_px / px_per_mm),
-        float(origin_x_mm + x_max_px / px_per_mm),
-        float(origin_y_mm + y_max_px / px_per_mm),
-    )
+    return (x0_mm, y0_mm, x1_mm, y1_mm)
 
 
 def order_quad_points(pts: np.ndarray) -> np.ndarray:
