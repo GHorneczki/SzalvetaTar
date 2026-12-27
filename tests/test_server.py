@@ -232,6 +232,23 @@ class ServerApiTests(unittest.TestCase):
             self.assertEqual(box["material"], "N")
             self.assertEqual(box["shelf_row"], 6)
 
+    def test_spa_static_serving(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            static_dir = tmp / "dist"
+            static_dir.mkdir(parents=True)
+            (static_dir / "index.html").write_text(
+                "<!doctype html><html lang='hu'><title>SzalvétaTár</title></html>",
+                encoding="utf-8",
+            )
+            app = create_server_app(data_dir=tmp / "data", static_dir=static_dir)
+            with TestClient(app) as client:
+                r = client.get("/")
+                self.assertEqual(r.status_code, 200)
+                self.assertIn("SzalvétaTár", r.text)
+                self.assertEqual(client.get("/api/health").status_code, 200)
+                self.assertEqual(client.get("/api/does-not-exist").status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
