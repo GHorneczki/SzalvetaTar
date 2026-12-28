@@ -6,7 +6,13 @@ from szalvetatar.vision.charuco import (
     detect_charuco,
     scale_homography_for_resolution,
 )
+from szalvetatar.vision.classifier import (
+    NapkinClassification,
+    NapkinClassifier,
+    SuggestedTag,
+)
 from szalvetatar.vision.detector import detect_napkin, detect_napkin_with_mask
+from szalvetatar.vision.live_crop import LiveCropSnapshot, LiveCropTracker
 from szalvetatar.vision.pipeline import VisionPipeline
 from szalvetatar.vision.transform import (
     crop_and_deskew_napkin,
@@ -19,6 +25,11 @@ from szalvetatar.vision.transform import (
 )
 
 __all__ = [
+    "LiveCropSnapshot",
+    "LiveCropTracker",
+    "NapkinClassification",
+    "NapkinClassifier",
+    "SuggestedTag",
     "VisionError",
     "VisionPipeline",
     "build_charuco_board",

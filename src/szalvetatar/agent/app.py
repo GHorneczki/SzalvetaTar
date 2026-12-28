@@ -11,14 +11,16 @@ from fastapi.responses import FileResponse, StreamingResponse
 import numpy as np
 
 from szalvetatar import __version__
-from szalvetatar.agent.manager import AgentManager
+from szalvetatar.agent.manager import VALID_STREAM_VIEWS, AgentManager
 from szalvetatar.agent.schemas import (
     CalibrationResponse,
     CameraExposureRequest,
     CameraOpenRequest,
     CaptureRequest,
     CaptureResponse,
+    ClassificationSchema,
     HealthResponse,
+    LiveStatusResponse,
     RecropRequest,
     ReferenceResponse,
     RotateRequest,
@@ -97,16 +99,20 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
         except CameraError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    @app.get("/live", response_model=LiveStatusResponse)
+    def get_live_status() -> LiveStatusResponse:
+        return agent.live_status()
+
     @app.get("/stream")
     async def get_stream(
         request: Request,
         view: str = "full",
         cid: str | None = None,
     ) -> StreamingResponse:
-        if view not in {"full", "mat"}:
+        if view not in VALID_STREAM_VIEWS:
             raise HTTPException(
                 status_code=400,
-                detail="Érvénytelen view paraméter (engedélyezett: 'full', 'mat').",
+                detail="Érvénytelen view paraméter (engedélyezett: 'full', 'mat', 'overlay', 'crop').",
             )
         if not agent.health().camera_open:
             raise HTTPException(status_code=503, detail="A kamera nincs megnyitva.")
@@ -207,6 +213,14 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
             )
         except VisionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/classify/upload", response_model=ClassificationSchema)
+    async def post_classify_upload(
+        file: UploadFile = File(...),
+        shape: str = "szögletes",
+    ) -> ClassificationSchema:
+        image = await _decode_uploaded_image(file)
+        return agent.classify_image(image, shape=shape)
 
     @app.post("/captures/{capture_id}/recrop", response_model=CaptureResponse)
     def post_capture_recrop(

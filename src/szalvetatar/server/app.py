@@ -25,6 +25,7 @@ from szalvetatar.config import (
 from szalvetatar.models.taxonomy import NapkinShape, classify_size_category
 from szalvetatar.server.schemas import (
     BoxUpsertRequest,
+    BulkClassifyRequest,
     CommitScanRequest,
     ExportZipRequest,
     NapkinRecropRequest,
@@ -33,13 +34,15 @@ from szalvetatar.server.schemas import (
 )
 from szalvetatar.storage import (
     CatalogRepository,
+    CatalogSimilarityIndex,
     Database,
     MediaStore,
     create_full_backup_zip,
     export_napkins_zip,
     import_boxes_from_excel,
 )
-from szalvetatar.vision import order_quad_points
+from szalvetatar.storage.database import normalize_tag_key
+from szalvetatar.vision import NapkinClassifier, order_quad_points
 
 
 def _delete_file_safe(path: Path) -> None:
@@ -64,6 +67,8 @@ def create_server_app(
     db.initialize(seed_tags=True)
     repo = CatalogRepository(db)
     media = MediaStore(resolved_data)
+    classifier = NapkinClassifier()
+    similarity = CatalogSimilarityIndex(repo=repo, media=media, classifier=classifier)
 
     owns_client = agent_client is None
     client_holder: dict[str, httpx.AsyncClient | None] = {"client": agent_client}
@@ -96,6 +101,8 @@ def create_server_app(
     app.state.db = db
     app.state.repo = repo
     app.state.media = media
+    app.state.classifier = classifier
+    app.state.similarity = similarity
 
     app.add_middleware(
         CORSMiddleware,
@@ -209,16 +216,41 @@ def create_server_app(
             body = json.loads(raw)
         return await _proxy_json("POST", "/camera/exposure", json_body=body, timeout=10.0)
 
+    @app.get("/api/scanner/live")
+    async def scanner_live() -> dict[str, Any]:
+        client = _get_client()
+        try:
+            resp = await client.get("/live", timeout=2.5)
+            if not resp.is_success:
+                return {
+                    "active": False,
+                    "detected": False,
+                    "stable": False,
+                    "stability_score": 0.0,
+                    "confidence": 0.0,
+                    "latency_ms": 0.0,
+                }
+            return resp.json()
+        except httpx.HTTPError:
+            return {
+                "active": False,
+                "detected": False,
+                "stable": False,
+                "stability_score": 0.0,
+                "confidence": 0.0,
+                "latency_ms": 0.0,
+            }
+
     @app.get("/api/scanner/stream")
     async def scanner_stream(
         request: Request,
         view: str = "full",
         cid: str | None = None,
     ) -> StreamingResponse:
-        if view not in {"full", "mat"}:
+        if view not in {"full", "mat", "overlay", "crop"}:
             raise HTTPException(
                 status_code=400,
-                detail="Érvénytelen view paraméter ('full' vagy 'mat').",
+                detail="Érvénytelen view paraméter ('full', 'mat', 'overlay' vagy 'crop').",
             )
         client = _get_client()
         stream_params: dict[str, str] = {"view": view}
@@ -269,13 +301,24 @@ def create_server_app(
     async def scanner_reference_upload(file: UploadFile = File(...)) -> Any:
         return await _proxy_upload("/reference/upload", file)
 
+    def _enrich_capture_payload(data: dict[str, Any]) -> dict[str, Any]:
+        cls_data = data.get("classification")
+        if isinstance(cls_data, dict):
+            data["classification"] = similarity.enrich_classification(
+                cls_data,
+                shape=str(data.get("shape", "szögletes")),
+                strip_embedding=True,
+            )
+        return data
+
     @app.post("/api/scanner/capture")
     async def scanner_capture(request: Request) -> Any:
         body: dict[str, Any] | None = None
         raw = await request.body()
         if raw:
             body = json.loads(raw)
-        return await _proxy_json("POST", "/capture", json_body=body or {}, timeout=25.0)
+        data = await _proxy_json("POST", "/capture", json_body=body or {}, timeout=25.0)
+        return _enrich_capture_payload(data)
 
     @app.post("/api/scanner/capture/upload")
     async def scanner_capture_upload(
@@ -284,7 +327,7 @@ def create_server_app(
         fold_divisor: float = DEFAULT_FOLD_DIVISOR,
         save_raw: bool = True,
     ) -> Any:
-        return await _proxy_upload(
+        data = await _proxy_upload(
             "/capture/upload",
             file,
             params={
@@ -293,6 +336,7 @@ def create_server_app(
                 "save_raw": str(save_raw).lower(),
             },
         )
+        return _enrich_capture_payload(data)
 
     @app.post("/api/scanner/captures/{capture_id}/rotate")
     async def scanner_capture_rotate(capture_id: str, request: Request) -> Any:
@@ -307,9 +351,10 @@ def create_server_app(
     @app.post("/api/scanner/captures/{capture_id}/recrop")
     async def scanner_capture_recrop(capture_id: str, request: Request) -> Any:
         body = await request.json()
-        return await _proxy_json(
+        data = await _proxy_json(
             "POST", f"/captures/{capture_id}/recrop", json_body=body, timeout=30.0
         )
+        return _enrich_capture_payload(data)
 
     @app.get("/api/scanner/captures/{capture_id}/{variant}")
     async def scanner_capture_image(capture_id: str, variant: str) -> Response:
@@ -356,6 +401,7 @@ def create_server_app(
             mat_bytes=mat_bytes,
             raw_bytes=raw_bytes,
         )
+        auto_tag_keys = {normalize_tag_key(t) for t in body.auto_tags if t.strip()}
         napkin = repo.create_napkin(
             name=body.name,
             notes=body.notes,
@@ -369,6 +415,7 @@ def create_server_app(
             rotation_deg=body.rotation_deg,
             box_code=body.box_code,
             tags=body.tags,
+            auto_tags=auto_tag_keys or None,
             cropped_path=str(paths["cropped_path"]),
             thumbnail_path=str(paths["thumbnail_path"]),
             mat_path=paths["mat_path"],
@@ -376,6 +423,10 @@ def create_server_app(
             quad_norm=body.quad_norm,
             px_per_mm=body.px_per_mm,
         )
+        # Index visual embedding immediately for progressive online k-NN learning.
+        crop_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
+        if crop_img is not None:
+            similarity.index_napkin_image(napkin["id"], crop_img, shape=body.shape)
         return napkin
 
     # ------------------------------------------------------------------
@@ -442,14 +493,22 @@ def create_server_app(
         payload = body.model_dump(exclude_unset=True)
         note = str(payload.pop("box_event_note", ""))
         tags = payload.pop("tags", None)
+        auto_tags_raw = payload.pop("auto_tags", None)
+        auto_tag_keys = (
+            {normalize_tag_key(t) for t in auto_tags_raw if t.strip()}
+            if auto_tags_raw is not None
+            else None
+        )
         item = repo.update_napkin(
             napkin_id,
             box_event_note=note,
             tags=tags,
+            auto_tags=auto_tag_keys,
             **payload,
         )
         if item is None:
             raise HTTPException(status_code=404, detail="A szalvéta nem található.")
+        similarity.invalidate()
         return item
 
     @app.delete("/api/napkins/{napkin_id}")
@@ -457,8 +516,145 @@ def create_server_app(
         paths = repo.delete_napkin(napkin_id)
         if paths is None:
             raise HTTPException(status_code=404, detail="A szalvéta nem található.")
+        similarity.invalidate()
         media.delete_paths(paths)
         return {"deleted": True, "id": napkin_id}
+
+    @app.post("/api/napkins/classify-bulk")
+    def api_classify_bulk(body: BulkClassifyRequest) -> dict[str, int]:
+        similarity.backfill_missing(limit=200)
+        if body.ids:
+            targets = [n for nid in body.ids if (n := repo.get_napkin(nid)) is not None]
+        else:
+            targets = repo.search_napkins(limit=200)["items"]
+
+        if body.only_untagged:
+            targets = [n for n in targets if not n.get("tag_names")]
+
+        processed = 0
+        updated = 0
+        tags_added = 0
+
+        for napkin in targets:
+            nid = int(napkin["id"])
+            shape_str = str(napkin.get("shape", "szögletes"))
+            try:
+                crop_path = media.resolve_path(napkin["cropped_path"])
+            except ValueError:
+                continue
+            crop_img = cv2.imread(str(crop_path), cv2.IMREAD_COLOR)
+            if crop_img is None:
+                continue
+
+            processed += 1
+            raw_cls = classifier.classify(crop_img, shape=shape_str)
+            if raw_cls.embedding:
+                repo.upsert_embedding(nid, raw_cls.embedding)
+                similarity.invalidate()
+            enriched = similarity.enrich_classification(
+                raw_cls.to_dict(include_embedding=True),
+                shape=shape_str,
+                exclude_napkin_id=nid,
+                strip_embedding=True,
+            )
+
+            existing_tags = list(napkin.get("tag_names", []))
+            existing_keys = {normalize_tag_key(t) for t in existing_tags}
+            new_auto_keys = {
+                normalize_tag_key(t["display_name"])
+                for t in napkin.get("tags", [])
+                if t.get("source") == "auto"
+            }
+            added_here = 0
+            for st in enriched.get("suggested_tags", []):
+                if float(st["confidence"]) >= body.min_confidence:
+                    k = normalize_tag_key(str(st["name"]))
+                    if k and k not in existing_keys:
+                        existing_tags.append(str(st["name"]))
+                        existing_keys.add(k)
+                        new_auto_keys.add(k)
+                        added_here += 1
+
+            updates: dict[str, Any] = {}
+            if body.apply_matrix and shape_str != "figurás":
+                if not napkin.get("symmetry") and enriched.get("symmetry"):
+                    updates["symmetry"] = str(enriched["symmetry"])
+                if not napkin.get("border_code") and enriched.get("border_code"):
+                    updates["border_code"] = str(enriched["border_code"])
+            if body.apply_material and enriched.get("material"):
+                if float(enriched.get("material_confidence", 0.0)) >= 0.70:
+                    updates["material"] = str(enriched["material"])
+
+            if added_here > 0 or updates:
+                repo.update_napkin(
+                    nid,
+                    tags=existing_tags if added_here > 0 else None,
+                    auto_tags=new_auto_keys if added_here > 0 else None,
+                    **updates,
+                )
+                updated += 1
+                tags_added += added_here
+
+        similarity.invalidate()
+        return {"processed": processed, "updated": updated, "tags_added": tags_added}
+
+    @app.post("/api/napkins/{napkin_id}/classify")
+    def api_classify_napkin(napkin_id: int, apply: bool = False) -> dict[str, Any]:
+        existing = repo.get_napkin(napkin_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="A szalvéta nem található.")
+        try:
+            crop_path = media.resolve_path(existing["cropped_path"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        crop_img = cv2.imread(str(crop_path), cv2.IMREAD_COLOR)
+        if crop_img is None:
+            raise HTTPException(status_code=404, detail="A kivágott kép nem olvasható.")
+
+        shape_str = str(existing.get("shape", "szögletes"))
+        raw_cls = classifier.classify(crop_img, shape=shape_str)
+        if raw_cls.embedding:
+            repo.upsert_embedding(napkin_id, raw_cls.embedding)
+            similarity.invalidate()
+        enriched = similarity.enrich_classification(
+            raw_cls.to_dict(include_embedding=True),
+            shape=shape_str,
+            exclude_napkin_id=napkin_id,
+            strip_embedding=True,
+        )
+
+        result_napkin = existing
+        if apply:
+            merged_tags = list(existing.get("tag_names", []))
+            merged_keys = {normalize_tag_key(t) for t in merged_tags}
+            auto_keys = {
+                normalize_tag_key(t["display_name"])
+                for t in existing.get("tags", [])
+                if t.get("source") == "auto"
+            }
+            for st in enriched.get("suggested_tags", []):
+                if float(st["confidence"]) >= 0.72:
+                    k = normalize_tag_key(str(st["name"]))
+                    if k and k not in merged_keys:
+                        merged_tags.append(str(st["name"]))
+                        merged_keys.add(k)
+                        auto_keys.add(k)
+            updates: dict[str, Any] = {}
+            if shape_str != "figurás":
+                if not existing.get("symmetry") and enriched.get("symmetry"):
+                    updates["symmetry"] = str(enriched["symmetry"])
+                if not existing.get("border_code") and enriched.get("border_code"):
+                    updates["border_code"] = str(enriched["border_code"])
+            updated = repo.update_napkin(
+                napkin_id,
+                tags=merged_tags,
+                auto_tags=auto_keys,
+                **updates,
+            )
+            if updated is not None:
+                result_napkin = updated
+
+        return {"classification": enriched, "napkin": result_napkin}
 
     @app.post("/api/napkins/{napkin_id}/recrop")
     def api_recrop_napkin(napkin_id: int, body: NapkinRecropRequest) -> dict[str, Any]:
@@ -548,6 +744,7 @@ def create_server_app(
 
         updated = repo.update_napkin(napkin_id, **updates)
         assert updated is not None
+        similarity.index_napkin_image(napkin_id, warped, shape=str(existing.get("shape", "szögletes")))
         return updated
 
     # ------------------------------------------------------------------

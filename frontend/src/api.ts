@@ -1,7 +1,10 @@
 import type {
   BoxItem,
+  BulkClassifyResult,
   CalibrationResult,
   CaptureResult,
+  ClassificationResult,
+  LiveDetectionStatus,
   NapkinItem,
   QuadNorm,
   ReferenceResult,
@@ -42,6 +45,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getScannerStatus(): Promise<ScannerStatus> {
     return requestJson<ScannerStatus>("/api/scanner/status");
+  },
+
+  getLiveStatus(signal?: AbortSignal): Promise<LiveDetectionStatus> {
+    return requestJson<LiveDetectionStatus>("/api/scanner/live", { signal });
   },
 
   openCamera(cameraIndex = 1): Promise<ScannerStatus> {
@@ -146,6 +153,7 @@ export const api = {
     rotation_deg: number;
     box_code: string | null;
     tags: string[];
+    auto_tags?: string[];
     quad_norm: QuadNorm;
     save_raw: boolean;
   }): Promise<NapkinItem> {
@@ -272,6 +280,7 @@ export const api = {
       box_code?: string | null;
       box_event_note?: string;
       tags?: string[];
+      auto_tags?: string[];
     },
   ): Promise<NapkinItem> {
     return requestJson<NapkinItem>(`/api/napkins/${id}`, {
@@ -299,6 +308,30 @@ export const api = {
   deleteNapkin(id: number): Promise<{ deleted: boolean; id: number }> {
     return requestJson<{ deleted: boolean; id: number }>(`/api/napkins/${id}`, {
       method: "DELETE",
+    });
+  },
+
+  classifyNapkin(
+    id: number,
+    apply = false,
+  ): Promise<{ classification: ClassificationResult; napkin: NapkinItem }> {
+    return requestJson<{ classification: ClassificationResult; napkin: NapkinItem }>(
+      `/api/napkins/${id}/classify?apply=${apply ? "true" : "false"}`,
+      { method: "POST" },
+    );
+  },
+
+  classifyBulk(payload: {
+    ids?: number[];
+    only_untagged?: boolean;
+    apply_matrix?: boolean;
+    apply_material?: boolean;
+    min_confidence?: number;
+  }): Promise<BulkClassifyResult> {
+    return requestJson<BulkClassifyResult>("/api/napkins/classify-bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     });
   },
 };

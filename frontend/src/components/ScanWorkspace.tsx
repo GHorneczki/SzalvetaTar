@@ -10,12 +10,23 @@ import type {
   BoxItem,
   CalibrationResult,
   CaptureResult,
+  LiveDetectionStatus,
   QuadNorm,
+  ReadyStreamMode,
   ScannerStatus,
+  TagSuggestion,
 } from "../types";
 import MatCropCanvas from "./MatCropCanvas";
 import MjpegStream, { STREAM_CLIENT_ID } from "./MjpegStream";
 import TagSelector from "./TagSelector";
+
+function foldHu(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
 
 type ScanStep = "calibrate" | "reference" | "ready" | "review";
 
@@ -37,6 +48,8 @@ export default function ScanWorkspace({
   const [notice, setNotice] = useState<string>("");
   const [streamKey, setStreamKey] = useState(0);
   const [initializedStep, setInitializedStep] = useState(false);
+  const [readyStreamMode, setReadyStreamMode] = useState<ReadyStreamMode>("overlay");
+  const [liveStatus, setLiveStatus] = useState<LiveDetectionStatus | null>(null);
 
   const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
   const [capture, setCapture] = useState<CaptureResult | null>(null);
@@ -58,6 +71,8 @@ export default function ScanWorkspace({
   const [hasCorner, setHasCorner] = useState(false);
   const [hasCenter, setHasCenter] = useState(true);
   const [tags, setTags] = useState<string[]>([]);
+  const [suggestedTags, setSuggestedTags] = useState<TagSuggestion[]>([]);
+  const [autoSelectedTagKeys, setAutoSelectedTagKeys] = useState<Set<string>>(new Set());
   const [boxCode, setBoxCode] = useState<string | null>(null);
   const [boxInput, setBoxInput] = useState("");
   const [boxSuggestions, setBoxSuggestions] = useState<BoxItem[]>([]);
@@ -87,6 +102,39 @@ export default function ScanWorkspace({
     setNotice("");
     setStreamKey((k) => k + 1);
   }, [resetSignal]);
+
+  // Poll live-crop status sequentially while ready for scanning
+  useEffect(() => {
+    if (step !== "ready" || capturingCamera || !status.online || !status.camera_open) {
+      setLiveStatus(null);
+      return;
+    }
+    let active = true;
+    let timerId: number | undefined;
+    let controller: AbortController | null = null;
+
+    const poll = async () => {
+      if (!active) return;
+      controller = new AbortController();
+      try {
+        const next = await api.getLiveStatus(controller.signal);
+        if (active) setLiveStatus(next);
+      } catch {
+        // Ignore transient poll errors/aborts while switching stream modes
+      } finally {
+        if (active) {
+          timerId = window.setTimeout(() => void poll(), 350);
+        }
+      }
+    };
+
+    void poll();
+    return () => {
+      active = false;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      controller?.abort();
+    };
+  }, [step, capturingCamera, status.online, status.camera_open]);
 
   // Fetch live box suggestions whenever classification attributes change during review
   useEffect(() => {
@@ -129,12 +177,28 @@ export default function ScanWorkspace({
     setFoldedH(res.folded_height_cm.toFixed(1));
     setName("");
     setNotes("");
-    setMaterial("T");
-    setSymmetry("4E");
-    setHasEdge(false);
-    setHasCorner(false);
-    setHasCenter(true);
-    setTags([]);
+    const cls = res.classification;
+    const isFiguras = res.suggested_size_category === "figurás" || res.shape === "figurás";
+    setMaterial(cls?.material || "T");
+    if (!isFiguras && cls?.symmetry) {
+      setSymmetry(cls.symmetry);
+      setHasEdge(cls.has_edge);
+      setHasCorner(cls.has_corner);
+      setHasCenter(cls.has_center);
+    } else {
+      setSymmetry("4E");
+      setHasEdge(false);
+      setHasCorner(false);
+      setHasCenter(true);
+    }
+    const suggestions = cls?.suggested_tags ?? [];
+    setSuggestedTags(suggestions);
+    const prefill = suggestions
+      .filter((s) => s.confidence >= 0.72)
+      .slice(0, 4)
+      .map((s) => s.name);
+    setTags(prefill);
+    setAutoSelectedTagKeys(new Set(prefill.map(foldHu)));
     setBoxCode(null);
     setBoxInput("");
     setPreviewMode("mat");
@@ -237,6 +301,9 @@ export default function ScanWorkspace({
         setFoldedW(res.folded_width_cm.toFixed(1));
         setFoldedH(res.folded_height_cm.toFixed(1));
         setSizeCategory(res.suggested_size_category);
+        if (res.classification?.suggested_tags) {
+          setSuggestedTags(res.classification.suggested_tags);
+        }
         setImgCacheBust(Date.now());
       } catch (err) {
         setError(err instanceof Error ? err.message : "Nem sikerült újravágni a képet.");
@@ -298,6 +365,7 @@ export default function ScanWorkspace({
         rotation_deg: rotationDeg,
         box_code: chosenBox || null,
         tags,
+        auto_tags: tags.filter((t) => autoSelectedTagKeys.has(foldHu(t))),
         quad_norm: quad,
         save_raw: true,
       });
@@ -316,7 +384,7 @@ export default function ScanWorkspace({
     }
   };
 
-  const streamView = step === "ready" ? "mat" : "full";
+  const streamView = step === "ready" ? readyStreamMode : "full";
   const showLiveStream = step !== "review" && !capturingCamera && status.online && status.camera_open;
 
   return (
@@ -414,9 +482,61 @@ export default function ScanWorkspace({
           ) : (
             <>
               <div className="stage-bar-group muted" style={{ color: "#a1a1aa", fontSize: 12 }}>
-                {step === "ready" ? "Nézet: filc (mat)" : "Nézet: teljes kép"}
+                {step === "ready" ? (
+                  liveStatus?.detected ? (
+                    <>
+                      <span
+                        className="status-dot"
+                        style={{
+                          background: liveStatus.stable ? "#22c55e" : "#f59e0b",
+                        }}
+                      />
+                      <span className="tabular" style={{ color: "#e4e4e7" }}>
+                        {liveStatus.folded_width_cm?.toFixed(1)} × {liveStatus.folded_height_cm?.toFixed(1)} cm
+                      </span>
+                      <span>·</span>
+                      <strong style={{ color: "#e4e4e7", fontWeight: 500 }}>
+                        {liveStatus.suggested_size_category}
+                      </strong>
+                      <span>·</span>
+                      <span>{liveStatus.stable ? "Stabil" : "Igazítás..."}</span>
+                    </>
+                  ) : (
+                    "Üres filc — helyezd fel a szalvétát"
+                  )
+                ) : (
+                  "Nézet: teljes kép"
+                )}
               </div>
               <div className="stage-bar-group">
+                {step === "ready" && status.online && status.camera_open && (
+                  <>
+                    <button
+                      type="button"
+                      className={`btn-dark${readyStreamMode === "overlay" ? " active" : ""}`}
+                      disabled={busy}
+                      onClick={() => setReadyStreamMode("overlay")}
+                    >
+                      Élő keret
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-dark${readyStreamMode === "crop" ? " active" : ""}`}
+                      disabled={busy}
+                      onClick={() => setReadyStreamMode("crop")}
+                    >
+                      Élő vágás
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-dark${readyStreamMode === "mat" ? " active" : ""}`}
+                      disabled={busy}
+                      onClick={() => setReadyStreamMode("mat")}
+                    >
+                      Nyers filc
+                    </button>
+                  </>
+                )}
                 {status.online && status.camera_open && (
                   <button
                     type="button"
@@ -522,6 +642,18 @@ export default function ScanWorkspace({
               <p className="step-instruction">
                 Helyezd a szétterített szalvétát a fekete filcre, majd készíts fényképet.
               </p>
+              {liveStatus?.detected && (
+                <div className="step-meta tabular">
+                  <span>
+                    Összehajtva: {liveStatus.folded_width_cm?.toFixed(1)} ×{" "}
+                    {liveStatus.folded_height_cm?.toFixed(1)} cm
+                  </span>
+                  <span>Dobozméret: {liveStatus.suggested_size_category}</span>
+                  <span style={{ color: liveStatus.stable ? "var(--ok)" : "var(--warn)" }}>
+                    {liveStatus.stable ? "Stabil" : "Mozgásban"}
+                  </span>
+                </div>
+              )}
               <button
                 type="button"
                 className="btn btn-primary btn-lg"
@@ -680,7 +812,61 @@ export default function ScanWorkspace({
               <hr className="divider" />
 
               <div className="field">
-                <span className="field-label">Címkék</span>
+                <div className="field-row">
+                  <span className="field-label">Címkék</span>
+                  {suggestedTags.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ height: 20, fontSize: 11, padding: "0 4px" }}
+                      onClick={() => {
+                        const existingKeys = new Set(tags.map(foldHu));
+                        const toAdd = suggestedTags
+                          .map((s) => s.name)
+                          .filter((n) => !existingKeys.has(foldHu(n)));
+                        if (toAdd.length === 0) return;
+                        setTags([...tags, ...toAdd]);
+                        setAutoSelectedTagKeys((prev) => {
+                          const next = new Set(prev);
+                          toAdd.forEach((n) => next.add(foldHu(n)));
+                          return next;
+                        });
+                      }}
+                    >
+                      Mind
+                    </button>
+                  )}
+                </div>
+                {suggestedTags.length > 0 && (
+                  <div className="chip-group">
+                    {suggestedTags.map((s) => {
+                      const key = foldHu(s.name);
+                      const active = tags.some((t) => foldHu(t) === key);
+                      return (
+                        <button
+                          key={s.name}
+                          type="button"
+                          className={`chip${active ? " active" : ""}`}
+                          title={`${Math.round(s.confidence * 100)}%`}
+                          onClick={() => {
+                            if (active) {
+                              setTags(tags.filter((t) => foldHu(t) !== key));
+                            } else {
+                              setTags([...tags, s.name]);
+                              setAutoSelectedTagKeys((prev) => {
+                                const next = new Set(prev);
+                                next.add(key);
+                                return next;
+                              });
+                            }
+                          }}
+                        >
+                          {active ? s.name : `+ ${s.name}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <TagSelector selected={tags} onChange={setTags} />
               </div>
 

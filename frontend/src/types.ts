@@ -1,4 +1,22 @@
 export type AppTab = "scan" | "catalog" | "boxes";
+export type ReadyStreamMode = "overlay" | "crop" | "mat";
+
+export interface LiveDetectionStatus {
+  active: boolean;
+  detected: boolean;
+  stable: boolean;
+  stability_score: number;
+  shape?: string | null;
+  suggested_size_category?: string | null;
+  unfolded_width_mm?: number | null;
+  unfolded_height_mm?: number | null;
+  folded_width_cm?: number | null;
+  folded_height_cm?: number | null;
+  angle_deg?: number | null;
+  confidence: number;
+  quad_norm?: QuadNorm | null;
+  latency_ms: number;
+}
 
 export interface ScannerStatus {
   online: boolean;
@@ -37,6 +55,34 @@ export type QuadNorm = [
   [number, number],
 ];
 
+export interface TagSuggestion {
+  name: string;
+  confidence: number;
+  category: string;
+}
+
+export interface ClassificationResult {
+  material: string;
+  material_confidence: number;
+  symmetry: string;
+  symmetry_confidence: number;
+  has_edge: boolean;
+  has_corner: boolean;
+  has_center: boolean;
+  border_code: string;
+  border_confidence: number;
+  suggested_tags: TagSuggestion[];
+  dominant_colors: string[];
+  similar_napkin_ids: number[];
+  engine: string;
+}
+
+export interface BulkClassifyResult {
+  processed: number;
+  updated: number;
+  tags_added: number;
+}
+
 export interface CaptureResult {
   capture_id: string;
   shape: string;
@@ -57,6 +103,7 @@ export interface CaptureResult {
   raw_url: string | null;
   quad_norm: QuadNorm;
   rotation_deg: number;
+  classification?: ClassificationResult | null;
 }
 
 export interface TagItem {

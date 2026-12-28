@@ -38,6 +38,7 @@ class CommitScanRequest(BaseModel):
     rotation_deg: int = 0
     box_code: str | None = None
     tags: list[str] = Field(default_factory=list)
+    auto_tags: list[str] = Field(default_factory=list)
     quad_norm: list[list[float]] | None = None
     px_per_mm: float | None = None
     save_raw: bool = True
@@ -57,6 +58,7 @@ class NapkinUpdateRequest(BaseModel):
     box_code: str | None = None
     box_event_note: str = ""
     tags: list[str] | None = None
+    auto_tags: list[str] | None = None
 
 
 class NapkinRecropRequest(BaseModel):
@@ -67,3 +69,11 @@ class NapkinRecropRequest(BaseModel):
 
 class ExportZipRequest(BaseModel):
     ids: list[int] = Field(default_factory=list)
+
+
+class BulkClassifyRequest(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    only_untagged: bool = False
+    apply_matrix: bool = True
+    apply_material: bool = False
+    min_confidence: float = Field(default=0.68, ge=0.1, le=1.0)

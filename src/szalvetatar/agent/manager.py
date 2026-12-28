@@ -14,7 +14,9 @@ import numpy as np
 from szalvetatar.agent.schemas import (
     CalibrationResponse,
     CaptureResponse,
+    ClassificationSchema,
     HealthResponse,
+    LiveStatusResponse,
     ReferenceResponse,
     RotateResponse,
 )
@@ -26,6 +28,8 @@ from szalvetatar.config import (
     AGENT_STREAM_MAX_WIDTH,
     DEFAULT_CAMERA_INDEX,
     DEFAULT_FOLD_DIVISOR,
+    LIVE_DETECT_FPS,
+    LIVE_DETECT_PX_PER_MM,
     PHOTO_HEIGHT,
     PHOTO_JPEG_QUALITY,
     PHOTO_STABILIZATION_FRAMES,
@@ -37,6 +41,9 @@ from szalvetatar.config import (
 from szalvetatar.models.taxonomy import NapkinShape, classify_size_category
 from szalvetatar.models.vision import SessionCalibration
 from szalvetatar.vision import (
+    LiveCropSnapshot,
+    LiveCropTracker,
+    NapkinClassifier,
     VisionError,
     VisionPipeline,
     detect_black_mat_roi,
@@ -48,6 +55,8 @@ from szalvetatar.vision import (
 )
 
 _MAT_STREAM_SIZE = 480
+_LIVE_CROP_CANVAS_BG = (22, 20, 20)  # Matches --stage (#141416) in BGR
+VALID_STREAM_VIEWS: frozenset[str] = frozenset({"full", "mat", "overlay", "crop"})
 _FALLBACK_QUAD_NORM: list[list[float]] = [
     [0.15, 0.15],
     [0.85, 0.15],
@@ -70,6 +79,7 @@ class AgentManager:
     ) -> None:
         self.camera = camera if camera is not None else CameraService()
         self.pipeline = pipeline if pipeline is not None else VisionPipeline()
+        self.classifier = NapkinClassifier()
         self.state_dir = Path(state_dir)
         self.captures_dir = self.state_dir / "captures"
         self.stream_jpeg_quality = int(stream_jpeg_quality)
@@ -88,18 +98,22 @@ class AgentManager:
         self._cached_exposure_value: float | None = None
         self._capturing_high_res = False
         self._auto_calibrate_exposure = True
-        self._latest_jpeg: bytes | None = None
-        self._frame_seq = 0
-        self._latest_mat_jpeg: bytes | None = None
-        self._mat_frame_seq = 0
-        self._full_subscribers = 0
-        self._mat_subscribers = 0
+        self._latest_jpegs: dict[str, bytes | None] = {v: None for v in VALID_STREAM_VIEWS}
+        self._frame_seqs: dict[str, int] = {v: 0 for v in VALID_STREAM_VIEWS}
+        self._stream_subscribers: dict[str, int] = {v: 0 for v in VALID_STREAM_VIEWS}
         self._client_stream_tokens: dict[str, int] = {}
         self._stream_epoch = 0
         self._mat_warp_cache: tuple[
             tuple[int, int, int, tuple[float, float, float, float] | None],
             np.ndarray,
         ] | None = None
+        self._empty_mat_small_cache: tuple[tuple[int, int, int], np.ndarray] | None = None
+        self._live_tracker = LiveCropTracker()
+        self._live_cond = threading.Condition()
+        self._live_pending_frame: np.ndarray | None = None
+        self._live_pending_seq = 0
+        self._last_live_poll_ts = 0.0
+        self._live_thread: threading.Thread | None = None
         self._measured_stream_fps = 0.0
         self._preview_stop = threading.Event()
         self._preview_paused = threading.Event()
@@ -203,6 +217,7 @@ class AgentManager:
                 fps=fps,
             )
             self._sync_camera_cache_unlocked()
+            self._live_tracker.reset()
             self._preview_stop.clear()
             self._preview_paused.clear()
             self._preview_thread = threading.Thread(
@@ -210,26 +225,43 @@ class AgentManager:
                 name="szalvetatar-preview",
                 daemon=True,
             )
+            self._live_thread = threading.Thread(
+                target=self._live_detect_loop,
+                name="szalvetatar-live-crop",
+                daemon=True,
+            )
             self._preview_thread.start()
+            self._live_thread.start()
         return self.health()
 
     def close_camera(self) -> HealthResponse:
         self._preview_stop.set()
         with self._frame_cond:
             self._frame_cond.notify_all()
+        with self._live_cond:
+            self._live_cond.notify_all()
         thread = self._preview_thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=2.0)
+        live_thread = self._live_thread
+        if live_thread is not None and live_thread.is_alive():
+            live_thread.join(timeout=2.0)
         with self._camera_lock:
             self._preview_thread = None
+            self._live_thread = None
             self.camera.close()
             self._sync_camera_cache_unlocked()
         with self._state_lock:
-            self._latest_jpeg = None
-            self._latest_mat_jpeg = None
+            for v in VALID_STREAM_VIEWS:
+                self._latest_jpegs[v] = None
+                self._frame_seqs[v] = 0
             self._measured_stream_fps = 0.0
             self._mat_warp_cache = None
+            self._empty_mat_small_cache = None
             self._capturing_high_res = False
+        with self._live_cond:
+            self._live_pending_frame = None
+        self._live_tracker.reset()
         return self.health()
 
     def configure_exposure(
@@ -256,47 +288,57 @@ class AgentManager:
             self._sync_camera_cache_unlocked()
         return self.health()
 
+    def _get_mat_homography(self, frame_w: int, frame_h: int) -> np.ndarray | None:
+        with self._state_lock:
+            cal = self.pipeline.calibration
+        if cal is None:
+            return None
+        cache_key = (frame_w, frame_h, id(cal), cal.mat_roi_mm)
+        if self._mat_warp_cache is not None and self._mat_warp_cache[0] == cache_key:
+            return self._mat_warp_cache[1]
+        x0_mm, y0_mm, x1_mm, y1_mm = (
+            cal.mat_roi_mm
+            if cal.mat_roi_mm is not None
+            else (
+                -15.0,
+                -15.0,
+                cal.board_spec.grid_width_mm + 15.0,
+                cal.board_spec.grid_height_mm + 15.0,
+            )
+        )
+        roi_w = max(x1_mm - x0_mm, 1.0)
+        roi_h = max(y1_mm - y0_mm, 1.0)
+        sx = _MAT_STREAM_SIZE / roi_w
+        sy = _MAT_STREAM_SIZE / roi_h
+        mm_to_mat = np.array(
+            [
+                [sx, 0.0, -x0_mm * sx],
+                [0.0, sy, -y0_mm * sy],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        h_img_to_mm = scale_homography_for_resolution(cal, (frame_w, frame_h))
+        h_img_to_mat = mm_to_mat @ h_img_to_mm
+        self._mat_warp_cache = (cache_key, h_img_to_mat)
+        return h_img_to_mat
+
     def _warp_preview_to_mat(self, frame: np.ndarray) -> np.ndarray:
         """Warp preview frame into a square showing only the calibrated felt mat."""
         h, w = frame.shape[:2]
-        with self._state_lock:
-            cal = self.pipeline.calibration
-
-        if cal is None:
+        h_img_to_mat = self._get_mat_homography(w, h)
+        if h_img_to_mat is None:
             side = min(h, w)
             y0 = (h - side) // 2
             x0 = (w - side) // 2
             cropped = frame[y0 : y0 + side, x0 : x0 + side]
             if side != _MAT_STREAM_SIZE:
                 return cv2.resize(
-                    cropped, (_MAT_STREAM_SIZE, _MAT_STREAM_SIZE), interpolation=cv2.INTER_LINEAR
+                    cropped,
+                    (_MAT_STREAM_SIZE, _MAT_STREAM_SIZE),
+                    interpolation=cv2.INTER_LINEAR,
                 )
             return cropped
-
-        cache_key = (w, h, id(cal), cal.mat_roi_mm)
-        if self._mat_warp_cache is not None and self._mat_warp_cache[0] == cache_key:
-            h_img_to_mat = self._mat_warp_cache[1]
-        else:
-            x0_mm, y0_mm, x1_mm, y1_mm = (
-                cal.mat_roi_mm
-                if cal.mat_roi_mm is not None
-                else (-15.0, -15.0, cal.board_spec.grid_width_mm + 15.0, cal.board_spec.grid_height_mm + 15.0)
-            )
-            roi_w = max(x1_mm - x0_mm, 1.0)
-            roi_h = max(y1_mm - y0_mm, 1.0)
-            sx = _MAT_STREAM_SIZE / roi_w
-            sy = _MAT_STREAM_SIZE / roi_h
-            mm_to_mat = np.array(
-                [
-                    [sx, 0.0, -x0_mm * sx],
-                    [0.0, sy, -y0_mm * sy],
-                    [0.0, 0.0, 1.0],
-                ],
-                dtype=np.float64,
-            )
-            h_img_to_mm = scale_homography_for_resolution(cal, (w, h))
-            h_img_to_mat = mm_to_mat @ h_img_to_mm
-            self._mat_warp_cache = (cache_key, h_img_to_mat)
 
         return cv2.warpPerspective(
             frame,
@@ -305,6 +347,228 @@ class AgentManager:
             flags=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=(0, 0, 0),
+        )
+
+    def _get_empty_mat_small(
+        self,
+        cal: SessionCalibration,
+        px_per_mm: float = LIVE_DETECT_PX_PER_MM,
+    ) -> np.ndarray | None:
+        with self._state_lock:
+            empty = self.pipeline.empty_mat_rectified
+            margin_mm = self.pipeline.margin_mm
+        if empty is None:
+            return None
+        target_w = int(round((cal.board_spec.grid_width_mm + 2.0 * margin_mm) * px_per_mm))
+        target_h = int(round((cal.board_spec.grid_height_mm + 2.0 * margin_mm) * px_per_mm))
+        cache_key = (id(empty), target_w, target_h)
+        if self._empty_mat_small_cache is not None and self._empty_mat_small_cache[0] == cache_key:
+            return self._empty_mat_small_cache[1]
+        resized = cv2.resize(empty, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        self._empty_mat_small_cache = (cache_key, resized)
+        return resized
+
+    def _is_live_detection_needed(self) -> bool:
+        with self._frame_cond:
+            need_view = (
+                self._stream_subscribers["overlay"] > 0
+                or self._stream_subscribers["crop"] > 0
+            )
+        recently_polled = (time.monotonic() - self._last_live_poll_ts) < 3.0
+        with self._state_lock:
+            calibrated = self.pipeline.calibration is not None
+        return calibrated and (need_view or recently_polled)
+
+    def _live_detect_loop(self) -> None:
+        min_interval = 1.0 / float(max(1, LIVE_DETECT_FPS))
+        last_seen_seq = -1
+        last_run_at = 0.0
+
+        while not self._preview_stop.is_set():
+            with self._live_cond:
+                while (
+                    not self._preview_stop.is_set()
+                    and (
+                        self._preview_paused.is_set()
+                        or self._live_pending_frame is None
+                        or self._live_pending_seq == last_seen_seq
+                    )
+                ):
+                    self._live_cond.wait(timeout=0.25)
+                if self._preview_stop.is_set():
+                    break
+                if self._preview_paused.is_set():
+                    continue
+                frame = self._live_pending_frame
+                seq = self._live_pending_seq
+
+            if frame is None or seq == last_seen_seq:
+                continue
+
+            wait_s = min_interval - (time.monotonic() - last_run_at)
+            if wait_s > 0.0:
+                time.sleep(min(wait_s, 0.1))
+
+            with self._state_lock:
+                cal = self.pipeline.calibration
+                margin_mm = self.pipeline.margin_mm
+            if cal is None:
+                last_seen_seq = seq
+                continue
+
+            empty_small = self._get_empty_mat_small(cal, px_per_mm=LIVE_DETECT_PX_PER_MM)
+            self._live_tracker.update_from_frame(
+                frame_bgr=frame,
+                calibration=cal,
+                empty_mat_small=empty_small,
+                px_per_mm=LIVE_DETECT_PX_PER_MM,
+                margin_mm=margin_mm,
+            )
+            last_seen_seq = seq
+            last_run_at = time.monotonic()
+
+    def _render_live_overlay_frame(
+        self,
+        mat_frame: np.ndarray,
+        snap: LiveCropSnapshot,
+    ) -> np.ndarray:
+        out = mat_frame.copy()
+        if not snap.detected or not snap.quad_norm or len(snap.quad_norm) != 4:
+            return out
+        h, w = out.shape[:2]
+        pts = np.array(
+            [
+                [
+                    int(np.clip(round(p[0] * (w - 1)), 0, w - 1)),
+                    int(np.clip(round(p[1] * (h - 1)), 0, h - 1)),
+                ]
+                for p in snap.quad_norm
+            ],
+            dtype=np.int32,
+        )
+        # Green when stable (#22c55e), amber while settling (#f59e0b) in BGR.
+        color = (94, 197, 34) if snap.stable else (11, 158, 245)
+        cv2.polylines(out, [pts.reshape(-1, 1, 2)], True, color, 2, cv2.LINE_AA)
+        cv2.line(out, tuple(pts[0]), tuple(pts[1]), (94, 197, 34), 3, cv2.LINE_AA)
+        for pt in pts:
+            center = (int(pt[0]), int(pt[1]))
+            cv2.circle(out, center, 5, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(out, center, 5, (24, 24, 27), 1, cv2.LINE_AA)
+        return out
+
+    def _render_live_crop_frame(
+        self,
+        raw_frame: np.ndarray,
+        mat_frame: np.ndarray | None,
+        snap: LiveCropSnapshot,
+    ) -> np.ndarray:
+        if not snap.detected or not snap.quad_norm or len(snap.quad_norm) != 4:
+            base = mat_frame if mat_frame is not None else self._warp_preview_to_mat(raw_frame)
+            return cv2.convertScaleAbs(base, alpha=0.58, beta=0)
+
+        src_mat = np.array(
+            [[p[0] * _MAT_STREAM_SIZE, p[1] * _MAT_STREAM_SIZE] for p in snap.quad_norm],
+            dtype=np.float32,
+        )
+        w_mm = snap.unfolded_width_mm or 1.0
+        h_mm = snap.unfolded_height_mm or 1.0
+        aspect = float(np.clip(w_mm / max(h_mm, 1.0), 0.2, 5.0))
+        max_dim = 464.0
+        if aspect >= 1.0:
+            raw_w = max_dim
+            raw_h = max(64.0, max_dim / aspect)
+        else:
+            raw_h = max_dim
+            raw_w = max(64.0, max_dim * aspect)
+        out_w = max(64, int(round(raw_w / 4.0)) * 4)
+        out_h = max(64, int(round(raw_h / 4.0)) * 4)
+        x_off = 0.5 * (_MAT_STREAM_SIZE - out_w)
+        y_off = 0.5 * (_MAT_STREAM_SIZE - out_h)
+        dst_canvas = np.array(
+            [
+                [x_off, y_off],
+                [x_off + out_w - 1.0, y_off],
+                [x_off + out_w - 1.0, y_off + out_h - 1.0],
+                [x_off, y_off + out_h - 1.0],
+            ],
+            dtype=np.float32,
+        )
+        h_mat_to_canvas = cv2.getPerspectiveTransform(src_mat, dst_canvas)
+        h_img_to_mat = self._get_mat_homography(raw_frame.shape[1], raw_frame.shape[0])
+        if h_img_to_mat is not None:
+            h_cam_to_canvas = h_mat_to_canvas @ h_img_to_mat
+            return cv2.warpPerspective(
+                raw_frame,
+                h_cam_to_canvas,
+                (_MAT_STREAM_SIZE, _MAT_STREAM_SIZE),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=_LIVE_CROP_CANVAS_BG,
+            )
+
+        base = mat_frame if mat_frame is not None else self._warp_preview_to_mat(raw_frame)
+        return cv2.warpPerspective(
+            base,
+            h_mat_to_canvas,
+            (_MAT_STREAM_SIZE, _MAT_STREAM_SIZE),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=_LIVE_CROP_CANVAS_BG,
+        )
+
+    def _run_immediate_live_pass(self, frame: np.ndarray) -> LiveCropSnapshot:
+        with self._state_lock:
+            cal = self.pipeline.calibration
+            margin_mm = self.pipeline.margin_mm
+        if cal is None:
+            return LiveCropSnapshot()
+        empty_small = self._get_empty_mat_small(cal, px_per_mm=LIVE_DETECT_PX_PER_MM)
+        return self._live_tracker.update_from_frame(
+            frame_bgr=frame,
+            calibration=cal,
+            empty_mat_small=empty_small,
+            px_per_mm=LIVE_DETECT_PX_PER_MM,
+            margin_mm=margin_mm,
+        )
+
+    def live_status(self) -> LiveStatusResponse:
+        self._last_live_poll_ts = time.monotonic()
+        with self._live_cond:
+            self._live_cond.notify_all()
+        with self._state_lock:
+            active = (
+                self._cached_camera_open
+                and self.pipeline.calibration is not None
+                and not self._capturing_high_res
+            )
+        if active and self._live_tracker.processed_frames == 0:
+            frame: np.ndarray | None = None
+            with self._live_cond:
+                if self._live_pending_frame is not None:
+                    frame = self._live_pending_frame
+            if frame is None:
+                with self._camera_lock:
+                    if self.camera.is_open:
+                        frame = self.camera.read_frame()
+            if frame is not None:
+                self._run_immediate_live_pass(frame)
+
+        snap = self._live_tracker.snapshot
+        return LiveStatusResponse(
+            active=active,
+            detected=snap.detected,
+            stable=snap.stable,
+            stability_score=snap.stability_score,
+            shape=snap.shape,
+            suggested_size_category=snap.suggested_size_category,
+            unfolded_width_mm=snap.unfolded_width_mm,
+            unfolded_height_mm=snap.unfolded_height_mm,
+            folded_width_cm=snap.folded_width_cm,
+            folded_height_cm=snap.folded_height_cm,
+            angle_deg=snap.angle_deg,
+            confidence=snap.confidence,
+            quad_norm=snap.quad_norm,
+            latency_ms=snap.latency_ms,
         )
 
     def _preview_loop(self) -> None:
@@ -321,8 +585,19 @@ class AgentManager:
                 continue
 
             with self._frame_cond:
-                need_full = self._full_subscribers > 0 or self._latest_jpeg is None
-                need_mat = self._mat_subscribers > 0 or self._latest_mat_jpeg is None
+                need_full = (
+                    self._stream_subscribers["full"] > 0
+                    or self._latest_jpegs["full"] is None
+                )
+                need_mat = (
+                    self._stream_subscribers["mat"] > 0
+                    or self._latest_jpegs["mat"] is None
+                )
+                need_overlay = self._stream_subscribers["overlay"] > 0
+                need_crop = self._stream_subscribers["crop"] > 0
+
+            need_live_detect = self._is_live_detection_needed()
+            need_any_encode = need_full or need_mat or need_overlay or need_crop
 
             # Continuously drain hardware frames without sleeping so DirectShow/V4L2
             # FIFO buffers never accumulate stale frames (zero-lag preview).
@@ -336,7 +611,7 @@ class AgentManager:
                     now = time.monotonic()
                     if (
                         grabbed
-                        and (need_full or need_mat)
+                        and (need_any_encode or need_live_detect)
                         and (now - last_encode_time) >= encode_interval
                     ):
                         frame = self.camera.retrieve_frame()
@@ -347,9 +622,15 @@ class AgentManager:
             grab_dt = time.monotonic() - t0
 
             if frame is not None:
-                # Resize and JPEG-encode outside self._lock so camera controls stay responsive.
-                full_bytes: bytes | None = None
-                mat_bytes: bytes | None = None
+                if need_live_detect:
+                    with self._live_cond:
+                        self._live_pending_frame = frame
+                        self._live_pending_seq += 1
+                        self._live_cond.notify_all()
+
+                # Resize and JPEG-encode outside locks so camera controls stay responsive.
+                encoded_map: dict[str, bytes] = {}
+                mat_frame: np.ndarray | None = None
 
                 if need_full:
                     stream_frame = frame
@@ -363,15 +644,29 @@ class AgentManager:
                         )
                     ok, encoded = cv2.imencode(".jpg", stream_frame, encode_params)
                     if ok:
-                        full_bytes = encoded.tobytes()
+                        encoded_map["full"] = encoded.tobytes()
 
-                if need_mat:
+                if need_mat or need_overlay:
                     mat_frame = self._warp_preview_to_mat(frame)
-                    ok_m, encoded_m = cv2.imencode(".jpg", mat_frame, encode_params)
-                    if ok_m:
-                        mat_bytes = encoded_m.tobytes()
+                    if need_mat:
+                        ok_m, encoded_m = cv2.imencode(".jpg", mat_frame, encode_params)
+                        if ok_m:
+                            encoded_map["mat"] = encoded_m.tobytes()
 
-                if full_bytes is not None or mat_bytes is not None:
+                if need_overlay or need_crop:
+                    snap = self._live_tracker.snapshot
+                    if need_overlay and mat_frame is not None:
+                        overlay_frame = self._render_live_overlay_frame(mat_frame, snap)
+                        ok_o, encoded_o = cv2.imencode(".jpg", overlay_frame, encode_params)
+                        if ok_o:
+                            encoded_map["overlay"] = encoded_o.tobytes()
+                    if need_crop:
+                        crop_frame = self._render_live_crop_frame(frame, mat_frame, snap)
+                        ok_c, encoded_c = cv2.imencode(".jpg", crop_frame, encode_params)
+                        if ok_c:
+                            encoded_map["crop"] = encoded_c.tobytes()
+
+                if encoded_map:
                     encoded_at = time.monotonic()
                     if last_encode_time > 0.0:
                         inst_fps = 1.0 / max(encoded_at - last_encode_time, 1e-4)
@@ -383,12 +678,9 @@ class AgentManager:
                             )
                     last_encode_time = encoded_at
                     with self._frame_cond:
-                        if full_bytes is not None:
-                            self._latest_jpeg = full_bytes
-                            self._frame_seq += 1
-                        if mat_bytes is not None:
-                            self._latest_mat_jpeg = mat_bytes
-                            self._mat_frame_seq += 1
+                        for view_key, payload in encoded_map.items():
+                            self._latest_jpegs[view_key] = payload
+                            self._frame_seqs[view_key] += 1
                         self._frame_cond.notify_all()
 
             # Guard against busy-spinning when driven by a non-blocking in-memory test stub.
@@ -403,20 +695,22 @@ class AgentManager:
         view: str = "full",
         client_id: str | None = None,
     ) -> tuple[int, int]:
-        if view not in {"full", "mat"}:
-            raise VisionError(f"Érvénytelen nézet: {view!r} (támogatott: 'full', 'mat')")
+        if view not in VALID_STREAM_VIEWS:
+            raise VisionError(
+                f"Érvénytelen nézet: {view!r} (támogatott: 'full', 'mat', 'overlay', 'crop')"
+            )
         with self._frame_cond:
-            if view == "mat":
-                self._mat_subscribers += 1
-            else:
-                self._full_subscribers += 1
+            self._stream_subscribers[view] += 1
             token = 0
             if client_id:
                 token = self._client_stream_tokens.get(client_id, 0) + 1
                 self._client_stream_tokens[client_id] = token
             epoch = self._stream_epoch
             self._frame_cond.notify_all()
-            return epoch, token
+        if view in {"overlay", "crop"}:
+            with self._live_cond:
+                self._live_cond.notify_all()
+        return epoch, token
 
     def is_stream_current(
         self,
@@ -434,11 +728,10 @@ class AgentManager:
             return True
 
     def remove_stream_subscriber(self, view: str = "full") -> None:
+        if view not in VALID_STREAM_VIEWS:
+            return
         with self._frame_cond:
-            if view == "mat":
-                self._mat_subscribers = max(0, self._mat_subscribers - 1)
-            else:
-                self._full_subscribers = max(0, self._full_subscribers - 1)
+            self._stream_subscribers[view] = max(0, self._stream_subscribers[view] - 1)
 
     def wait_next_mjpeg_chunk(
         self,
@@ -448,18 +741,19 @@ class AgentManager:
         timeout_s: float = 0.4,
     ) -> tuple[bytes | None, int, bool]:
         """Wait briefly for the next MJPEG chunk so async callers can check disconnect state."""
-        is_mat = view == "mat"
+        if view not in VALID_STREAM_VIEWS:
+            return None, last_seq, sent_first
         with self._frame_cond:
             if self._preview_stop.is_set() or not self._cached_camera_open:
                 return None, last_seq, sent_first
-            cur_jpeg = self._latest_mat_jpeg if is_mat else self._latest_jpeg
-            cur_seq = self._mat_frame_seq if is_mat else self._frame_seq
+            cur_jpeg = self._latest_jpegs[view]
+            cur_seq = self._frame_seqs[view]
             if cur_jpeg is None or cur_seq == last_seq:
                 self._frame_cond.wait(timeout=timeout_s)
                 if self._preview_stop.is_set() or not self._cached_camera_open:
                     return None, last_seq, sent_first
-                cur_jpeg = self._latest_mat_jpeg if is_mat else self._latest_jpeg
-                cur_seq = self._mat_frame_seq if is_mat else self._frame_seq
+                cur_jpeg = self._latest_jpegs[view]
+                cur_seq = self._frame_seqs[view]
                 if cur_jpeg is None or cur_seq == last_seq:
                     return None, last_seq, sent_first
             payload = cur_jpeg
@@ -544,6 +838,8 @@ class AgentManager:
         with self._state_lock:
             cal = self.pipeline.calibrate_from_charuco(image_bgr)
             self._mat_warp_cache = None
+            self._empty_mat_small_cache = None
+            self._live_tracker.reset()
             cal.save(self.state_dir / "session_calibration.json")
             empty_path = self.state_dir / "empty_mat_rectified.jpg"
             if empty_path.is_file():
@@ -567,6 +863,8 @@ class AgentManager:
         with self._state_lock:
             roi = self.pipeline.set_empty_mat_reference(image_bgr)
             self._mat_warp_cache = None
+            self._empty_mat_small_cache = None
+            self._live_tracker.reset()
             if self.pipeline.calibration is not None:
                 self.pipeline.calibration.save(self.state_dir / "session_calibration.json")
             if self.pipeline.empty_mat_rectified is not None:
@@ -707,6 +1005,7 @@ class AgentManager:
                     "has_raw": save_raw,
                 }
                 meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+                cls_data = self.classify_image(cropped_image, shape=shape.value)
 
                 return CaptureResponse(
                     capture_id=capture_id,
@@ -728,6 +1027,7 @@ class AgentManager:
                     raw_url=raw_url,
                     quad_norm=quad_norm,
                     rotation_deg=0,
+                    classification=cls_data,
                 )
 
             overlay = self.pipeline.render_debug_overlay(result)
@@ -793,6 +1093,7 @@ class AgentManager:
                 "has_raw": save_raw,
             }
             meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+            cls_data = self.classify_image(result.cropped_image, shape=det.shape.value)
 
             return CaptureResponse(
                 capture_id=capture_id,
@@ -814,7 +1115,16 @@ class AgentManager:
                 raw_url=raw_url,
                 quad_norm=quad_norm,
                 rotation_deg=0,
+                classification=cls_data,
             )
+
+    def classify_image(
+        self,
+        image_bgr: np.ndarray,
+        shape: str = "szögletes",
+    ) -> ClassificationSchema:
+        result = self.classifier.classify(image_bgr, shape=shape)
+        return ClassificationSchema.model_validate(result.to_dict(include_embedding=True))
 
     def scan_from_camera(
         self,
@@ -929,6 +1239,7 @@ class AgentManager:
             meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
             raw_url = f"/captures/{capture_id}/raw" if meta.get("has_raw") else None
+            cls_data = self.classify_image(warped, shape=shape.value)
             return CaptureResponse(
                 capture_id=capture_id,
                 shape=shape.value,
@@ -949,6 +1260,7 @@ class AgentManager:
                 raw_url=raw_url,
                 quad_norm=ordered_norm,
                 rotation_deg=rot,
+                classification=cls_data,
             )
 
     def rotate_capture(self, capture_id: str, clockwise: bool = True) -> RotateResponse:

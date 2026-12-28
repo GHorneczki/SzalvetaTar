@@ -32,6 +32,8 @@ export default function CatalogView({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [activeId, setActiveId] = useState<number | null>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const [classifying, setClassifying] = useState(false);
+  const [classifyNotice, setClassifyNotice] = useState("");
 
   useEffect(() => {
     if (initialBoxFilter) {
@@ -74,6 +76,27 @@ export default function CatalogView({
       else next.add(id);
       return next;
     });
+  };
+
+  const handleBulkClassify = async () => {
+    setClassifying(true);
+    setClassifyNotice("");
+    try {
+      const res = await api.classifyBulk({
+        ids: Array.from(selectedIds),
+        only_untagged: selectedIds.size === 0,
+      });
+      setClassifyNotice(
+        `Osztályozva: ${res.processed} db (+${res.tags_added} címke)`,
+      );
+      await load();
+    } catch (err) {
+      setClassifyNotice(
+        err instanceof Error ? err.message : "Sikertelen osztályozás.",
+      );
+    } finally {
+      setClassifying(false);
+    }
   };
 
   const handleExportZip = () => {
@@ -137,6 +160,23 @@ export default function CatalogView({
         </button>
         <div style={{ flex: 1 }} />
         <span className="muted tabular">{total} db</span>
+        {classifyNotice && (
+          <span className="muted tabular" style={{ color: "var(--ok)" }}>
+            {classifyNotice}
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={classifying}
+          onClick={() => void handleBulkClassify()}
+        >
+          {classifying
+            ? "Osztályozás..."
+            : selectedIds.size > 0
+              ? `Automatikus (${selectedIds.size})`
+              : "Automatikus címkézés"}
+        </button>
         <button type="button" className="btn btn-sm" onClick={handleExportZip}>
           {selectedIds.size > 0 ? `ZIP (${selectedIds.size})` : "ZIP letöltés"}
         </button>

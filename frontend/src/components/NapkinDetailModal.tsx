@@ -7,9 +7,17 @@ import {
   SIZE_CATEGORIES,
   SYMMETRY_PATTERNS,
 } from "../types";
-import type { BoxItem, NapkinItem, QuadNorm } from "../types";
+import type { BoxItem, NapkinItem, QuadNorm, TagSuggestion } from "../types";
 import MatCropCanvas from "./MatCropCanvas";
 import TagSelector from "./TagSelector";
+
+function foldHu(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
 
 interface NapkinDetailModalProps {
   napkinId: number;
@@ -41,6 +49,8 @@ export default function NapkinDetailModal({
   const [hasCorner, setHasCorner] = useState(false);
   const [hasCenter, setHasCenter] = useState(false);
   const [tags, setTags] = useState<string[]>([]);
+  const [suggestedTags, setSuggestedTags] = useState<TagSuggestion[]>([]);
+  const [autoSelectedTagKeys, setAutoSelectedTagKeys] = useState<Set<string>>(new Set());
   const [boxCode, setBoxCode] = useState<string | null>(null);
   const [boxEventNote, setBoxEventNote] = useState("");
   const [quad, setQuad] = useState<QuadNorm | null>(null);
@@ -120,6 +130,7 @@ export default function NapkinDetailModal({
         box_code: boxCode && boxCode.trim() ? boxCode.trim() : null,
         box_event_note: boxEventNote.trim(),
         tags,
+        auto_tags: tags.filter((t) => autoSelectedTagKeys.has(foldHu(t))),
       });
       setItem(updated);
       setBoxEventNote("");
@@ -148,6 +159,40 @@ export default function NapkinDetailModal({
       onSaved(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Újravágási hiba.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSuggest = async () => {
+    if (!item) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api.classifyNapkin(item.id, false);
+      const cls = res.classification;
+      setSuggestedTags(cls.suggested_tags);
+      if (!isShaped && !symmetry && cls.symmetry) {
+        setSymmetry(cls.symmetry);
+        setHasEdge(cls.has_edge);
+        setHasCorner(cls.has_corner);
+        setHasCenter(cls.has_center);
+      }
+      const existingKeys = new Set(tags.map(foldHu));
+      const newTags = cls.suggested_tags
+        .filter((s) => s.confidence >= 0.72)
+        .map((s) => s.name)
+        .filter((n) => !existingKeys.has(foldHu(n)));
+      if (newTags.length > 0) {
+        setTags([...tags, ...newTags]);
+        setAutoSelectedTagKeys((prev) => {
+          const next = new Set(prev);
+          newTags.forEach((n) => next.add(foldHu(n)));
+          return next;
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Nem sikerült javaslatot készíteni.");
     } finally {
       setBusy(false);
     }
@@ -248,9 +293,21 @@ export default function NapkinDetailModal({
           <div className="side-scroll">
             <div className="field-row">
               <span className="muted tabular">#{napkinId}</span>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
-                Bezárás
-              </button>
+              <div className="chip-group">
+                {item && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={() => void handleSuggest()}
+                  >
+                    Automatikus javaslat
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
+                  Bezárás
+                </button>
+              </div>
             </div>
             {error && <div className="error-line">{error}</div>}
             {!item ? (
@@ -374,6 +431,36 @@ export default function NapkinDetailModal({
 
                 <div className="field">
                   <span className="field-label">Címkék</span>
+                  {suggestedTags.length > 0 && (
+                    <div className="chip-group">
+                      {suggestedTags.map((s) => {
+                        const key = foldHu(s.name);
+                        const active = tags.some((t) => foldHu(t) === key);
+                        return (
+                          <button
+                            key={s.name}
+                            type="button"
+                            className={`chip${active ? " active" : ""}`}
+                            title={`${Math.round(s.confidence * 100)}%`}
+                            onClick={() => {
+                              if (active) {
+                                setTags(tags.filter((t) => foldHu(t) !== key));
+                              } else {
+                                setTags([...tags, s.name]);
+                                setAutoSelectedTagKeys((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(key);
+                                  return next;
+                                });
+                              }
+                            }}
+                          >
+                            {active ? s.name : `+ ${s.name}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   <TagSelector selected={tags} onChange={setTags} />
                 </div>
 

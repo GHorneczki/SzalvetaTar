@@ -16,6 +16,7 @@ import numpy as np
 from szalvetatar.models.taxonomy import NapkinShape, SizeCategory
 from szalvetatar.models.vision import CharucoBoardSpec, SessionCalibration
 from szalvetatar.vision import (
+    LiveCropTracker,
     VisionPipeline,
     build_charuco_board,
     calibrate_session,
@@ -259,6 +260,91 @@ class VisionTests(unittest.TestCase):
                 )
                 self.assertGreater(live_roi[2] - live_roi[0], 450.0)
                 self.assertGreater(live_roi[3] - live_roi[1], 450.0)
+
+    def test_live_crop_tracker_ema_stability_and_empty_mat(self) -> None:
+        data_dir = REPO_ROOT / "tests" / "data"
+        charuco = cv2.imread(str(data_dir / "charuco.jpg"), cv2.IMREAD_COLOR)
+        empty = cv2.imread(str(data_dir / "empty_felt_mat.jpg"), cv2.IMREAD_COLOR)
+        napkin1 = cv2.imread(str(data_dir / "napkin1.jpg"), cv2.IMREAD_COLOR)
+
+        pipeline = VisionPipeline()
+        pipeline.calibrate_from_charuco(charuco)
+        pipeline.set_empty_mat_reference(empty)
+        cal = pipeline.calibration
+        assert cal is not None and pipeline.empty_mat_rectified is not None
+
+        px_mm = 0.75
+        small_dim = int(round((cal.board_spec.grid_width_mm + 2.0 * pipeline.margin_mm) * px_mm))
+        empty_small = cv2.resize(
+            pipeline.empty_mat_rectified, (small_dim, small_dim), interpolation=cv2.INTER_AREA
+        )
+        empty_preview = cv2.resize(empty, (640, 480), interpolation=cv2.INTER_AREA)
+        napkin_preview = cv2.resize(napkin1, (640, 480), interpolation=cv2.INTER_AREA)
+
+        tracker = LiveCropTracker()
+        # Vignette-compensated subtraction must reject empty mat hotspots.
+        snap_empty = tracker.update_from_frame(
+            empty_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        self.assertFalse(snap_empty.detected)
+        self.assertFalse(snap_empty.stable)
+
+        # Feed napkin frames -> settles to stable after >= 3 consistent hits.
+        snap1 = tracker.update_from_frame(
+            napkin_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        self.assertTrue(snap1.detected)
+        self.assertFalse(snap1.stable)
+        self.assertEqual(snap1.suggested_size_category, "18")
+        self.assertAlmostEqual(snap1.folded_width_cm or 0.0, 16.3, delta=0.8)
+
+        snap2 = tracker.update_from_frame(
+            napkin_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        snap3 = tracker.update_from_frame(
+            napkin_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        snap4 = tracker.update_from_frame(
+            napkin_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        self.assertTrue(snap2.detected)
+        self.assertTrue(snap3.detected)
+        self.assertTrue(snap4.stable)
+        self.assertGreater(snap4.stability_score, 0.7)
+
+        # Transient miss hysteresis: 1-2 empty frames keep detected=True (unstable), 3rd clears it.
+        miss1 = tracker.update_from_frame(
+            empty_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        miss2 = tracker.update_from_frame(
+            empty_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        miss3 = tracker.update_from_frame(
+            empty_preview, cal, empty_mat_small=empty_small, px_per_mm=px_mm
+        )
+        self.assertTrue(miss1.detected)
+        self.assertFalse(miss1.stable)
+        self.assertTrue(miss2.detected)
+        self.assertFalse(miss3.detected)
+
+        # 45-degree diamond orientation hysteresis: small noise doesn't flip corner 0 index.
+        spec = CharucoBoardSpec()
+        synthetic_cal = cal
+        diamond_tracker = LiveCropTracker()
+        # Use synthetic rectified frames via _stabilize_top_left_order check
+        from szalvetatar.vision.live_crop import _stabilize_top_left_order
+
+        q_base = np.array(
+            [[225.0, 75.0], [375.0, 225.0], [225.0, 375.0], [75.0, 225.0]], dtype=np.float64
+        )
+        # Slightly perturb corner 3 so x+y is barely smaller than corner 0 (within 15 mm hysteresis)
+        q_jitter = q_base.copy()
+        q_jitter[3, 0] -= 3.0
+        stabilized = _stabilize_top_left_order(q_jitter, hysteresis_mm=15.0)
+        np.testing.assert_allclose(stabilized[0], q_jitter[0])
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(synthetic_cal)
+        self.assertIsNotNone(diamond_tracker)
 
 
 if __name__ == "__main__":

@@ -517,6 +517,7 @@ class CatalogRepository:
         napkin_id: int,
         tags: list[str],
         source: str = "manual",
+        auto_tags: set[str] | None = None,
     ) -> None:
         conn.execute("DELETE FROM napkin_tags WHERE napkin_id = ?", (napkin_id,))
         seen_ids: set[int] = set()
@@ -529,9 +530,14 @@ class CatalogRepository:
             if tid in seen_ids:
                 continue
             seen_ids.add(tid)
+            tag_source = (
+                "auto"
+                if auto_tags is not None and tag["name"] in auto_tags
+                else source
+            )
             conn.execute(
                 "INSERT INTO napkin_tags (napkin_id, tag_id, source) VALUES (?, ?, ?)",
-                (napkin_id, tid, source),
+                (napkin_id, tid, tag_source),
             )
             conn.execute(
                 "UPDATE tags SET usage_count = usage_count + 1, last_used_at = datetime('now') WHERE id = ?",
@@ -553,6 +559,7 @@ class CatalogRepository:
         rotation_deg: int = 0,
         box_code: str | None = None,
         tags: list[str] | None = None,
+        auto_tags: set[str] | None = None,
         cropped_path: str,
         thumbnail_path: str,
         mat_path: str | None = None,
@@ -612,7 +619,7 @@ class CatalogRepository:
             napkin_id = int(cur.lastrowid)
 
             if tags:
-                self._attach_tags(conn, napkin_id, tags)
+                self._attach_tags(conn, napkin_id, tags, auto_tags=auto_tags)
 
             if cleaned_box:
                 conn.execute(
@@ -641,6 +648,7 @@ class CatalogRepository:
         *,
         box_event_note: str = "",
         tags: list[str] | None = None,
+        auto_tags: set[str] | None = None,
         **fields: Any,
     ) -> dict[str, Any] | None:
         with self.db.connect() as conn:
@@ -722,7 +730,7 @@ class CatalogRepository:
                 )
 
             if tags is not None:
-                self._attach_tags(conn, napkin_id, tags)
+                self._attach_tags(conn, napkin_id, tags, auto_tags=auto_tags)
 
             self._sync_fts(conn, napkin_id)
             row = conn.execute("SELECT * FROM napkins WHERE id = ?", (napkin_id,)).fetchone()
@@ -865,3 +873,81 @@ class CatalogRepository:
             items = [self._hydrate_napkin(conn, r, include_events=False) for r in rows]
 
         return {"items": items, "total": total}
+
+    # ------------------------------------------------------------------
+    # Visual embeddings (Phase 7 online similarity learning)
+    # ------------------------------------------------------------------
+
+    def upsert_embedding(self, napkin_id: int, embedding: list[float]) -> None:
+        if not embedding:
+            return
+        payload = json.dumps([round(float(v), 5) for v in embedding])
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO napkin_embeddings (napkin_id, embedding_json, updated_at)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(napkin_id) DO UPDATE SET
+                    embedding_json = excluded.embedding_json,
+                    updated_at = datetime('now')
+                """,
+                (napkin_id, payload),
+            )
+
+    def list_embeddings_with_metadata(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    e.napkin_id,
+                    e.embedding_json,
+                    n.material,
+                    n.symmetry,
+                    n.border_code,
+                    n.shape,
+                    GROUP_CONCAT(t.display_name, '|') AS tags_joined
+                FROM napkin_embeddings e
+                JOIN napkins n ON n.id = e.napkin_id
+                LEFT JOIN napkin_tags nt ON nt.napkin_id = n.id
+                LEFT JOIN tags t ON t.id = nt.tag_id
+                GROUP BY e.napkin_id
+                """
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                emb = json.loads(r["embedding_json"])
+            except Exception:
+                continue
+            if not isinstance(emb, list) or not emb:
+                continue
+            tags_raw = r["tags_joined"] or ""
+            tag_names = [t for t in tags_raw.split("|") if t]
+            results.append(
+                {
+                    "napkin_id": int(r["napkin_id"]),
+                    "embedding": emb,
+                    "material": str(r["material"] or ""),
+                    "symmetry": str(r["symmetry"] or ""),
+                    "border_code": str(r["border_code"] or ""),
+                    "shape": str(r["shape"] or "szögletes"),
+                    "tag_names": tag_names,
+                }
+            )
+        return results
+
+    def list_napkin_ids_missing_embeddings(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT n.id, n.cropped_path, n.shape
+                FROM napkins n
+                LEFT JOIN napkin_embeddings e ON e.napkin_id = n.id
+                WHERE e.napkin_id IS NULL
+                ORDER BY n.id DESC
+                LIMIT ?
+                """,
+                (max(1, limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]

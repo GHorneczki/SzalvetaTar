@@ -95,15 +95,12 @@ def _segment_napkin(
     lab = cv2.cvtColor(blurred, cv2.COLOR_BGR2LAB).astype(np.float32)
 
     bg_median, bg_mad, bg_l_p995 = _estimate_ring_background(lab, bounds_px, px_per_mm)
-    d_l = np.maximum(0.0, lab[:, :, 0] - bg_median[0])
     d_c = np.hypot(lab[:, :, 1] - bg_median[1], lab[:, :, 2] - bg_median[2])
 
     mad_c = float(math.hypot(float(bg_mad[1]), float(bg_mad[2])))
     # Adapt threshold above both felt texture noise and mild overhead lamp falloff.
     thresh_l = max(32.0, (bg_l_p995 - float(bg_median[0])) + 14.0, 6.0 * float(bg_mad[0]))
     thresh_c = max(16.0, 5.0 * mad_c)
-
-    fg_bool = (d_l > thresh_l) | (d_c > thresh_c)
 
     if empty_mat_rectified is not None and empty_mat_rectified.shape == rectified_bgr.shape:
         empty_blurred = cv2.GaussianBlur(empty_mat_rectified, (k_blur, k_blur), 0)
@@ -114,6 +111,9 @@ def _segment_napkin(
         exposure_shift = abs(float(bg_median[0]) - float(empty_bg_median[0]))
         gain = float(bg_median[0]) / max(float(empty_bg_median[0]), 1.0)
         scaled_empty_l = np.clip(empty_lab[:, :, 0] * gain, 0.0, 255.0)
+        # Spatial vignette-compensated luminance above the empty mat baseline cancels
+        # radial lamp/auto-exposure hotspots on an empty dark mat.
+        d_l = np.maximum(0.0, lab[:, :, 0] - np.maximum(scaled_empty_l, float(bg_median[0])))
         diff_l = np.abs(lab[:, :, 0] - scaled_empty_l)
         diff_c = np.hypot(
             lab[:, :, 1] - empty_lab[:, :, 1],
@@ -126,7 +126,10 @@ def _segment_napkin(
         diff_thresh = (
             max(30.0, thresh_l * 1.1) if exposure_shift <= 25.0 else max(60.0, thresh_l * 1.5)
         )
-        fg_bool |= gain_diff > diff_thresh
+        fg_bool = (d_l > thresh_l) | (d_c > thresh_c) | (gain_diff > diff_thresh)
+    else:
+        d_l = np.maximum(0.0, lab[:, :, 0] - bg_median[0])
+        fg_bool = (d_l > thresh_l) | (d_c > thresh_c)
 
     mask = (fg_bool & roi_mask).astype(np.uint8) * 255
 

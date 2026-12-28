@@ -89,10 +89,25 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(client.post("/api/scanner/calibrate").status_code, 200)
                 self.assertEqual(client.post("/api/scanner/reference").status_code, 200)
 
+                # Phase 6 live-crop status proxy & stream view validation
+                live_resp = client.get("/api/scanner/live")
+                self.assertEqual(live_resp.status_code, 200)
+                self.assertTrue(live_resp.json()["active"])
+                self.assertEqual(
+                    client.get("/api/scanner/stream?view=invalid").status_code, 400
+                )
+                with client.stream("GET", "/api/scanner/stream?view=crop") as crop_stream:
+                    self.assertEqual(crop_stream.status_code, 200)
+                    crop_stream.close()
+
                 cap_resp = client.post("/api/scanner/capture", json={"padding_mm": 2.0})
                 self.assertEqual(cap_resp.status_code, 200)
                 cap = cap_resp.json()
                 self.assertEqual(cap["suggested_size_category"], "18")
+                self.assertIsNotNone(cap["classification"])
+                self.assertIsNone(cap["classification"].get("embedding"))
+                self.assertEqual(cap["classification"]["symmetry"], "4E")
+                self.assertEqual(cap["classification"]["border_code"], "NVT")
 
                 # Box suggestion ranks 126 first for Christmas 18T 4E VVT
                 sug = client.get(
@@ -124,7 +139,8 @@ class ServerApiTests(unittest.TestCase):
                         "border_code": "VVT",
                         "rotation_deg": cap["rotation_deg"],
                         "box_code": "126",
-                        "tags": ["Karácsony", "Csillag", "Fehér"],
+                        "tags": ["Karácsony", "Csillag", "Fehér", "Ünnepi"],
+                        "auto_tags": ["Csillag", "Fehér"],
                         "quad_norm": cap["quad_norm"],
                     },
                 )
@@ -134,6 +150,30 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(saved["box_code"], "126")
                 self.assertEqual(saved["status"], "in_box")
                 self.assertEqual(len(saved["box_events"]), 1)
+                tag_sources = {t["display_name"]: t["source"] for t in saved["tags"]}
+                self.assertEqual(tag_sources["Csillag"], "auto")
+                self.assertEqual(tag_sources["Karácsony"], "manual")
+
+                # Phase 7: k-NN similarity enriches a second visually matching scan
+                cap_knn = client.post("/api/scanner/capture", json={"padding_mm": 2.0})
+                self.assertEqual(cap_knn.status_code, 200)
+                cls_knn = cap_knn.json()["classification"]
+                self.assertIn(nid, cls_knn["similar_napkin_ids"])
+                self.assertIn("knn", cls_knn["engine"])
+                knn_tag_names = {t["name"] for t in cls_knn["suggested_tags"]}
+                self.assertIn("Ünnepi", knn_tag_names)
+
+                # Phase 7: single & bulk classify endpoints
+                single_cls = client.post(f"/api/napkins/{nid}/classify?apply=false")
+                self.assertEqual(single_cls.status_code, 200)
+                self.assertEqual(single_cls.json()["classification"]["symmetry"], "4E")
+
+                bulk_cls = client.post(
+                    "/api/napkins/classify-bulk",
+                    json={"ids": [nid], "only_untagged": False},
+                )
+                self.assertEqual(bulk_cls.status_code, 200)
+                self.assertEqual(bulk_cls.json()["processed"], 1)
 
                 # Serve thumbnail & cropped media
                 thumb_resp = client.get(f"/api/media/{saved['thumbnail_path']}")

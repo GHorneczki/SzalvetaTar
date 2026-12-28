@@ -223,6 +223,28 @@ class AgentApiTests(unittest.TestCase):
                 self.assertIn(b"\xff\xd9", mat_chunk)
                 self.assertTrue(mat_chunk.endswith(b"\r\n--frame\r\n"))
 
+                # Verify live-crop detection and overlay/crop stream views on napkin1.jpg
+                live_resp = client.get("/live")
+                self.assertEqual(live_resp.status_code, 200)
+                live_data = live_resp.json()
+                self.assertTrue(live_data["active"])
+                self.assertTrue(live_data["detected"])
+                self.assertEqual(live_data["suggested_size_category"], "18")
+                self.assertAlmostEqual(live_data["folded_width_cm"], 16.3, delta=0.8)
+
+                for stream_view in ("overlay", "crop"):
+                    chunk = next(manager.iter_mjpeg_frames(view=stream_view, timeout_s=2.0))
+                    self.assertTrue(chunk.startswith(b"--frame\r\n"))
+                    self.assertIn(b"\xff\xd8", chunk)
+                    self.assertIn(b"\xff\xd9", chunk)
+                    jpg_start = chunk.index(b"\xff\xd8")
+                    jpg_end = chunk.index(b"\xff\xd9", jpg_start) + 2
+                    decoded_live = cv2.imdecode(
+                        np.frombuffer(chunk[jpg_start:jpg_end], np.uint8), cv2.IMREAD_COLOR
+                    )
+                    self.assertIsNotNone(decoded_live)
+                    self.assertEqual(decoded_live.shape[:2], (480, 480))
+
                 # Capture square Christmas napkin (napkin1.jpg)
                 r = client.post("/capture", json={"padding_mm": 2.0, "save_raw": True})
                 self.assertEqual(r.status_code, 200)
@@ -232,6 +254,10 @@ class AgentApiTests(unittest.TestCase):
                 self.assertIsNotNone(cap1["raw_url"])
                 self.assertTrue(cap1["mat_url"].endswith("/mat"))
                 self.assertEqual(len(cap1["quad_norm"]), 4)
+                self.assertIsNotNone(cap1["classification"])
+                self.assertEqual(cap1["classification"]["symmetry"], "4E")
+                self.assertEqual(cap1["classification"]["border_code"], "NVT")
+                self.assertEqual(len(cap1["classification"]["embedding"]), 96)
 
                 # Fetch mat image
                 mat_resp = client.get(cap1["mat_url"])

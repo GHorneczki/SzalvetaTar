@@ -60,6 +60,29 @@ class CaptureRequest(BaseModel):
     save_raw: bool = True
 
 
+class TagSuggestionSchema(BaseModel):
+    name: str
+    confidence: float
+    category: str = "theme"
+
+
+class ClassificationSchema(BaseModel):
+    material: str = "T"
+    material_confidence: float = 0.5
+    symmetry: str = ""
+    symmetry_confidence: float = 0.0
+    has_edge: bool = False
+    has_corner: bool = False
+    has_center: bool = True
+    border_code: str = ""
+    border_confidence: float = 0.0
+    suggested_tags: list[TagSuggestionSchema] = Field(default_factory=list)
+    dominant_colors: list[str] = Field(default_factory=list)
+    similar_napkin_ids: list[int] = Field(default_factory=list)
+    embedding: list[float] | None = None
+    engine: str = "cv"
+
+
 class CaptureResponse(BaseModel):
     capture_id: str
     shape: str
@@ -80,6 +103,7 @@ class CaptureResponse(BaseModel):
     raw_url: str | None = None
     quad_norm: list[list[float]]
     rotation_deg: int = 0
+    classification: ClassificationSchema | None = None
 
 
 class RecropRequest(BaseModel):
@@ -97,3 +121,20 @@ class RotateResponse(BaseModel):
     width: int
     height: int
     cropped_url: str
+
+
+class LiveStatusResponse(BaseModel):
+    active: bool
+    detected: bool
+    stable: bool
+    stability_score: float = 0.0
+    shape: str | None = None
+    suggested_size_category: str | None = None
+    unfolded_width_mm: float | None = None
+    unfolded_height_mm: float | None = None
+    folded_width_cm: float | None = None
+    folded_height_cm: float | None = None
+    angle_deg: float | None = None
+    confidence: float = 0.0
+    quad_norm: list[list[float]] | None = None
+    latency_ms: float = 0.0

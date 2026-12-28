@@ -148,6 +148,12 @@ CREATE TABLE IF NOT EXISTS box_events (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS napkin_embeddings (
+    napkin_id INTEGER PRIMARY KEY REFERENCES napkins(id) ON DELETE CASCADE,
+    embedding_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS napkins_fts USING fts5(
     name,
     notes,

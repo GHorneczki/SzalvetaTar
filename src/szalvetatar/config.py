@@ -74,6 +74,18 @@ AGENT_STREAM_MAX_WIDTH = 800
 AGENT_STREAM_JPEG_QUALITY = 70
 AGENT_STATE_DIR = CAPTURES_DIR / "agent_state"
 
+# Live-crop asynchronous preview detection (Phase 6)
+LIVE_DETECT_FPS = 8
+LIVE_DETECT_PX_PER_MM = 0.75
+LIVE_EMA_ALPHA = 0.38
+LIVE_STABILITY_MM = 2.5
+
+# Automatic classification & similarity learning (Phase 7)
+MODELS_DIR = Path(os.environ.get("SZALVETATAR_MODELS_DIR", str(PROJECT_ROOT / "models")))
+AUTO_TAG_PREFILL_CONFIDENCE = 0.72
+CLASSIFY_KNN_TOP_K = 5
+CLASSIFY_KNN_MIN_SIM = 0.80
+
 # NAS Core Server (Phase 3)
 SERVER_HOST = "0.0.0.0"
 SERVER_PORT = 8000
