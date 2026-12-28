@@ -201,7 +201,7 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
         file: UploadFile = File(...),
         padding_mm: float = 2.0,
         fold_divisor: float = 2.0,
-        save_raw: bool = True,
+        save_raw: bool = False,
     ) -> CaptureResponse:
         image = await _decode_uploaded_image(file)
         try:
@@ -251,6 +251,16 @@ def create_app(manager: AgentManager | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except VisionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/captures/{capture_id}")
+    def delete_capture(capture_id: str) -> dict[str, bool]:
+        try:
+            deleted = agent.delete_capture(capture_id)
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="A felvétel nem található.")
+        return {"deleted": True}
 
     @app.get("/captures/{capture_id}/{variant}")
     def get_capture_image(capture_id: str, variant: str) -> FileResponse:

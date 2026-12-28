@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import cv2
@@ -177,29 +178,53 @@ def _fit_resize(img_bgr: np.ndarray, max_dim: int) -> tuple[np.ndarray, float, f
     return resized, ox, oy
 
 
-def compute_sift_comparison(
-    img_a_bgr: np.ndarray,
-    img_b_bgr: np.ndarray,
-    max_dim: int = 400,
+@dataclass
+class PreparedSiftImage:
+    """Precomputed SIFT keypoints and descriptors inside a max_dim x max_dim box."""
+
+    small_bgr: np.ndarray
+    keypoints: tuple[Any, ...]
+    descriptors: np.ndarray | None
+    ox: float
+    oy: float
+    max_dim: int
+
+
+def prepare_sift_image(
+    img_bgr: np.ndarray,
+    max_dim: int = 320,
+    nfeatures: int = 280,
+) -> PreparedSiftImage:
+    """Resize preserving aspect ratio and extract SIFT keypoints once for fast reuse."""
+    im, ox, oy = _fit_resize(img_bgr, max_dim)
+    gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    sift = cv2.SIFT_create(nfeatures=nfeatures)
+    kp, desc = sift.detectAndCompute(gray, None)
+    return PreparedSiftImage(
+        small_bgr=im,
+        keypoints=tuple(kp) if kp is not None else (),
+        descriptors=desc,
+        ox=ox,
+        oy=oy,
+        max_dim=max_dim,
+    )
+
+
+def match_prepared_sift(
+    prep_a: PreparedSiftImage,
+    prep_b: PreparedSiftImage,
     max_matches: int = 28,
 ) -> dict[str, Any]:
-    """Compute rotation-invariant SIFT keypoint matches normalized inside max_dim x max_dim."""
-    im1, ox1, oy1 = _fit_resize(img_a_bgr, max_dim)
-    im2, ox2, oy2 = _fit_resize(img_b_bgr, max_dim)
-    g1 = cv2.cvtColor(im1, cv2.COLOR_BGR2GRAY)
-    g2 = cv2.cvtColor(im2, cv2.COLOR_BGR2GRAY)
-
-    sift = cv2.SIFT_create(nfeatures=450)
-    kp1, d1 = sift.detectAndCompute(g1, None)
-    kp2, d2 = sift.detectAndCompute(g2, None)
-
+    """Match two precomputed SIFT feature sets with Lowe ratio test and RANSAC inliers."""
+    kp1, d1 = prep_a.keypoints, prep_a.descriptors
+    kp2, d2 = prep_b.keypoints, prep_b.descriptors
     if d1 is None or d2 is None or len(kp1) < 2 or len(kp2) < 2:
         return {
             "matches": [],
             "inlier_count": 0,
             "good_match_count": 0,
-            "keypoints_new": len(kp1) if kp1 is not None else 0,
-            "keypoints_existing": len(kp2) if kp2 is not None else 0,
+            "keypoints_new": len(kp1),
+            "keypoints_existing": len(kp2),
         }
 
     bf = cv2.BFMatcher(cv2.NORM_L2)
@@ -221,7 +246,7 @@ def compute_sift_comparison(
 
     selected: list[cv2.DMatch] = []
     selected_pts: list[tuple[float, float]] = []
-    min_dist_sq = 16.0 * 16.0
+    min_dist_sq = 14.0 * 14.0
     for m in pool:
         if len(selected) >= max_matches:
             break
@@ -242,16 +267,17 @@ def compute_sift_comparison(
                 seen.add(key)
 
     out_matches: list[dict[str, float]] = []
-    inv = 1.0 / float(max(max_dim, 1))
+    inv_a = 1.0 / float(max(prep_a.max_dim, 1))
+    inv_b = 1.0 / float(max(prep_b.max_dim, 1))
     for m in selected:
         p1 = kp1[m.queryIdx].pt
         p2 = kp2[m.trainIdx].pt
         out_matches.append(
             {
-                "x1": round(float(np.clip((ox1 + p1[0]) * inv, 0.0, 1.0)), 4),
-                "y1": round(float(np.clip((oy1 + p1[1]) * inv, 0.0, 1.0)), 4),
-                "x2": round(float(np.clip((ox2 + p2[0]) * inv, 0.0, 1.0)), 4),
-                "y2": round(float(np.clip((oy2 + p2[1]) * inv, 0.0, 1.0)), 4),
+                "x1": round(float(np.clip((prep_a.ox + p1[0]) * inv_a, 0.0, 1.0)), 4),
+                "y1": round(float(np.clip((prep_a.oy + p1[1]) * inv_a, 0.0, 1.0)), 4),
+                "x2": round(float(np.clip((prep_b.ox + p2[0]) * inv_b, 0.0, 1.0)), 4),
+                "y2": round(float(np.clip((prep_b.oy + p2[1]) * inv_b, 0.0, 1.0)), 4),
                 "score": round(float(np.exp(-m.distance / 220.0)), 3),
             }
         )
@@ -263,3 +289,15 @@ def compute_sift_comparison(
         "keypoints_new": len(kp1),
         "keypoints_existing": len(kp2),
     }
+
+
+def compute_sift_comparison(
+    img_a_bgr: np.ndarray,
+    img_b_bgr: np.ndarray,
+    max_dim: int = 320,
+    max_matches: int = 28,
+) -> dict[str, Any]:
+    """Compute rotation-invariant SIFT keypoint matches normalized inside max_dim x max_dim."""
+    prep_a = prepare_sift_image(img_a_bgr, max_dim=max_dim, nfeatures=280)
+    prep_b = prepare_sift_image(img_b_bgr, max_dim=max_dim, nfeatures=280)
+    return match_prepared_sift(prep_a, prep_b, max_matches=max_matches)

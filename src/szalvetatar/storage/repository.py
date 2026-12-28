@@ -611,6 +611,61 @@ class CatalogRepository:
 
         return data
 
+    def _hydrate_napkins_batch(
+        self,
+        conn: sqlite3.Connection,
+        rows: list[sqlite3.Row],
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+        napkin_ids = [int(r["id"]) for r in rows]
+        id_placeholders = ",".join("?" for _ in napkin_ids)
+        tag_rows = conn.execute(
+            f"""
+            SELECT nt.napkin_id, t.id, t.name, t.display_name, nt.source
+            FROM tags t
+            JOIN napkin_tags nt ON nt.tag_id = t.id
+            WHERE nt.napkin_id IN ({id_placeholders})
+            ORDER BY t.display_name COLLATE NOCASE ASC
+            """,
+            napkin_ids,
+        ).fetchall()
+        tags_by_nid: dict[int, list[dict[str, Any]]] = {nid: [] for nid in napkin_ids}
+        for tr in tag_rows:
+            nid = int(tr["napkin_id"])
+            tags_by_nid.setdefault(nid, []).append(
+                {
+                    "id": int(tr["id"]),
+                    "name": tr["name"],
+                    "display_name": tr["display_name"],
+                    "source": tr["source"],
+                }
+            )
+
+        box_codes = sorted({str(r["box_code"]) for r in rows if r["box_code"]})
+        boxes_by_code: dict[str, dict[str, Any]] = {}
+        if box_codes:
+            box_placeholders = ",".join("?" for _ in box_codes)
+            box_rows = conn.execute(
+                f"SELECT * FROM boxes WHERE code IN ({box_placeholders})",
+                box_codes,
+            ).fetchall()
+            boxes_by_code = {str(br["code"]): _row_to_box(br) for br in box_rows}
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            data = dict(row)
+            nid = int(data["id"])
+            napkin_tags = tags_by_nid.get(nid, [])
+            data["tags"] = napkin_tags
+            data["tag_names"] = [t["display_name"] for t in napkin_tags]
+            quad_raw = data.pop("quad_norm_json", None)
+            data["quad_norm"] = json.loads(quad_raw) if quad_raw else None
+            box_code = data.get("box_code")
+            data["box"] = boxes_by_code.get(str(box_code)) if box_code else None
+            items.append(data)
+        return items
+
     def _attach_tags(
         self,
         conn: sqlite3.Connection,
@@ -657,6 +712,7 @@ class CatalogRepository:
         symmetry: str = "",
         border_code: str = "",
         rotation_deg: int = 0,
+        quantity: int = 1,
         box_code: str | None = None,
         tags: list[str] | None = None,
         auto_tags: set[str] | None = None,
@@ -690,10 +746,10 @@ class CatalogRepository:
                 """
                 INSERT INTO napkins (
                     name, notes, width_mm, height_mm, size_category, shape,
-                    material, symmetry, border_code, rotation_deg, box_code,
+                    material, symmetry, border_code, rotation_deg, quantity, box_code,
                     status, cropped_path, thumbnail_path, mat_path, raw_path,
                     quad_norm_json, px_per_mm
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     name.strip(),
@@ -706,6 +762,7 @@ class CatalogRepository:
                     norm_symmetry,
                     norm_border,
                     int(rotation_deg) % 360,
+                    max(1, int(quantity)),
                     cleaned_box,
                     status,
                     cropped_path,
@@ -769,6 +826,7 @@ class CatalogRepository:
                 "symmetry",
                 "border_code",
                 "rotation_deg",
+                "quantity",
                 "box_code",
                 "quad_norm_json",
                 "px_per_mm",
@@ -787,6 +845,8 @@ class CatalogRepository:
                 updates["border_code"] = _try_normalize_border(str(updates["border_code"]))
             if "rotation_deg" in updates:
                 updates["rotation_deg"] = int(updates["rotation_deg"]) % 360
+            if "quantity" in updates:
+                updates["quantity"] = max(1, int(updates["quantity"]))
 
             old_box = existing["box_code"]
             if "box_code" in updates:
@@ -869,6 +929,8 @@ class CatalogRepository:
         status: str | None = None,
         min_size_cm: float | None = None,
         max_size_cm: float | None = None,
+        min_quantity: int | None = None,
+        max_quantity: int | None = None,
         sort: str = "newest",
         limit: int = 100,
         offset: int = 0,
@@ -939,6 +1001,12 @@ class CatalogRepository:
         if max_size_cm is not None:
             clauses.append("MAX(n.width_mm, n.height_mm) <= ?")
             params.append(float(max_size_cm) * 10.0)
+        if min_quantity is not None:
+            clauses.append("n.quantity >= ?")
+            params.append(int(min_quantity))
+        if max_quantity is not None:
+            clauses.append("n.quantity <= ?")
+            params.append(int(max_quantity))
 
         join_sql = " ".join(joins)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -949,6 +1017,7 @@ class CatalogRepository:
             "name": "n.name COLLATE NOCASE ASC, n.id DESC",
             "size_asc": "MAX(n.width_mm, n.height_mm) ASC, n.id DESC",
             "size_desc": "MAX(n.width_mm, n.height_mm) DESC, n.id DESC",
+            "quantity_desc": "n.quantity DESC, n.id DESC",
         }
         order_sql = order_map.get(sort, order_map["newest"])
 
@@ -970,7 +1039,7 @@ class CatalogRepository:
                 """,
                 params + [max(1, min(limit, 500)), max(0, offset)],
             ).fetchall()
-            items = [self._hydrate_napkin(conn, r, include_events=False) for r in rows]
+            items = self._hydrate_napkins_batch(conn, rows)
 
         return {"items": items, "total": total}
 
@@ -1093,6 +1162,8 @@ class CatalogRepository:
                     n.width_mm,
                     n.height_mm,
                     n.shape,
+                    n.material,
+                    n.quantity,
                     n.thumbnail_path,
                     n.cropped_path
                 FROM napkin_hashes h
@@ -1120,6 +1191,8 @@ class CatalogRepository:
                     "width_mm": float(r["width_mm"]),
                     "height_mm": float(r["height_mm"]),
                     "shape": str(r["shape"] or "szögletes"),
+                    "material": str(r["material"] or ""),
+                    "quantity": int(r["quantity"] or 1),
                     "thumbnail_path": str(r["thumbnail_path"] or ""),
                     "cropped_path": str(r["cropped_path"] or ""),
                 }

@@ -17,7 +17,9 @@ from szalvetatar.storage import CatalogDedupIndex, CatalogRepository, Database, 
 from szalvetatar.vision import (
     compute_rotation_hashes,
     compute_sift_comparison,
+    match_prepared_sift,
     min_hamming_distances_u64,
+    prepare_sift_image,
     structural_similarity_4rot,
 )
 
@@ -97,6 +99,8 @@ class DedupTests(unittest.TestCase):
                 width_mm=165.0,
                 height_mm=165.0,
                 size_category="18",
+                material="T",
+                quantity=3,
                 box_code="126",
                 cropped_path=str(paths["cropped_path"]),
                 thumbnail_path=str(paths["thumbnail_path"]),
@@ -114,6 +118,10 @@ class DedupTests(unittest.TestCase):
                 self.assertEqual(len(matches), 1)
                 self.assertEqual(matches[0]["napkin_id"], saved["id"])
                 self.assertEqual(matches[0]["box_code"], "126")
+                self.assertEqual(matches[0]["quantity"], 3)
+                self.assertEqual(matches[0]["material"], "T")
+                self.assertAlmostEqual(matches[0]["width_mm"], 165.0, delta=0.1)
+                self.assertAlmostEqual(matches[0]["height_mm"], 165.0, delta=0.1)
                 self.assertGreaterEqual(matches[0]["similarity"], 0.90)
 
             diff_matches = dedup.find_duplicates(self.napkin2, shape="figurás")
@@ -128,6 +136,12 @@ class DedupTests(unittest.TestCase):
             for coord in ("x1", "y1", "x2", "y2"):
                 self.assertGreaterEqual(m[coord], 0.0)
                 self.assertLessEqual(m[coord], 1.0)
+
+        prep_a = prepare_sift_image(self.napkin1)
+        prep_b = prepare_sift_image(rot90)
+        reused = match_prepared_sift(prep_a, prep_b)
+        self.assertEqual(reused["inlier_count"], result["inlier_count"])
+        self.assertEqual(len(reused["matches"]), len(result["matches"]))
 
 
 if __name__ == "__main__":

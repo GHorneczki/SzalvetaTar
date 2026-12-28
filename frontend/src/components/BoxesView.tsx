@@ -16,9 +16,15 @@ import TagSelector from "./TagSelector";
 
 interface BoxesViewProps {
   onOpenBox: (boxCode: string) => void;
+  initialSummaryBoxCode?: string;
+  onClearInitialSummaryBoxCode?: () => void;
 }
 
-export default function BoxesView({ onOpenBox }: BoxesViewProps) {
+export default function BoxesView({
+  onOpenBox,
+  initialSummaryBoxCode = "",
+  onClearInitialSummaryBoxCode,
+}: BoxesViewProps) {
   const [boxes, setBoxes] = useState<BoxItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -36,7 +42,16 @@ export default function BoxesView({ onOpenBox }: BoxesViewProps) {
     mode: "create" | "edit";
     box?: BoxItem;
   } | null>(null);
-  const [summaryBoxCode, setSummaryBoxCode] = useState<string | null>(null);
+  const [summaryBoxCode, setSummaryBoxCode] = useState<string | null>(
+    initialSummaryBoxCode || null,
+  );
+
+  useEffect(() => {
+    if (initialSummaryBoxCode) {
+      setSummaryBoxCode(initialSummaryBoxCode);
+      onClearInitialSummaryBoxCode?.();
+    }
+  }, [initialSummaryBoxCode, onClearInitialSummaryBoxCode]);
 
   const load = useCallback(async () => {
     setLoading(true);

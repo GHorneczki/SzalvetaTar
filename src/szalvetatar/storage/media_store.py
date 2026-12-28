@@ -8,22 +8,20 @@ import uuid
 import cv2
 import numpy as np
 
-from szalvetatar.config import PHOTO_JPEG_QUALITY, THUMBNAIL_MAX_PX
+from szalvetatar.config import THUMBNAIL_MAX_PX
 
 
 class MediaStore:
-    """Relative-path image store for cropped scans, thumbnails, mat images, and raw frames."""
+    """Relative-path image store for cropped napkin scans and thumbnails."""
 
     def __init__(self, data_dir: str | Path, thumbnail_max_px: int = THUMBNAIL_MAX_PX) -> None:
         self.data_dir = Path(data_dir).resolve()
         self.images_dir = self.data_dir / "images"
         self.cropped_dir = self.images_dir / "cropped"
         self.thumbnails_dir = self.images_dir / "thumbnails"
-        self.mat_dir = self.images_dir / "mat"
-        self.raw_dir = self.images_dir / "raw"
         self.thumbnail_max_px = int(thumbnail_max_px)
 
-        for folder in (self.cropped_dir, self.thumbnails_dir, self.mat_dir, self.raw_dir):
+        for folder in (self.cropped_dir, self.thumbnails_dir):
             folder.mkdir(parents=True, exist_ok=True)
 
     def _build_thumbnail_bytes(self, image_bgr: np.ndarray) -> bytes:
@@ -40,12 +38,7 @@ class MediaStore:
             raise ValueError("Nem sikerült bélyegképet generálni.")
         return encoded.tobytes()
 
-    def save_napkin_media(
-        self,
-        cropped_bytes: bytes,
-        mat_bytes: bytes | None = None,
-        raw_bytes: bytes | None = None,
-    ) -> dict[str, str | None]:
+    def save_napkin_media(self, cropped_bytes: bytes) -> dict[str, str | None]:
         decoded = cv2.imdecode(np.frombuffer(cropped_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if decoded is None:
             raise ValueError("Érvénytelen kivágott képadat.")
@@ -57,38 +50,12 @@ class MediaStore:
         (self.images_dir / cropped_rel).write_bytes(cropped_bytes)
         (self.images_dir / thumb_rel).write_bytes(self._build_thumbnail_bytes(decoded))
 
-        mat_rel: str | None = None
-        if mat_bytes:
-            mat_rel = f"mat/{stem}.jpg"
-            (self.images_dir / mat_rel).write_bytes(mat_bytes)
-
-        raw_rel: str | None = None
-        if raw_bytes:
-            raw_rel = f"raw/{stem}.jpg"
-            (self.images_dir / raw_rel).write_bytes(raw_bytes)
-
         return {
             "cropped_path": cropped_rel,
             "thumbnail_path": thumb_rel,
-            "mat_path": mat_rel,
-            "raw_path": raw_rel,
+            "mat_path": None,
+            "raw_path": None,
         }
-
-    def overwrite_cropped_and_thumbnail(
-        self,
-        cropped_rel: str,
-        thumb_rel: str,
-        image_bgr: np.ndarray,
-    ) -> None:
-        cropped_path = self.resolve_path(cropped_rel)
-        thumb_path = self.resolve_path(thumb_rel)
-        ok, encoded = cv2.imencode(
-            ".jpg", image_bgr, [cv2.IMWRITE_JPEG_QUALITY, PHOTO_JPEG_QUALITY]
-        )
-        if not ok:
-            raise ValueError("Nem sikerült kódolni a kivágott képet.")
-        cropped_path.write_bytes(encoded.tobytes())
-        thumb_path.write_bytes(self._build_thumbnail_bytes(image_bgr))
 
     def resolve_path(self, rel_path: str) -> Path:
         cleaned = rel_path.replace("\\", "/").lstrip("/")

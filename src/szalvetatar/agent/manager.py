@@ -928,14 +928,13 @@ class AgentManager:
         image_bgr: np.ndarray,
         padding_mm: float = 2.0,
         fold_divisor: float = DEFAULT_FOLD_DIVISOR,
-        save_raw: bool = True,
+        save_raw: bool = False,
     ) -> CaptureResponse:
         with self._state_lock:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             capture_id = f"{timestamp}_{uuid.uuid4().hex[:6]}"
             cropped_path = self.captures_dir / f"{capture_id}_cropped.jpg"
             mat_path = self.captures_dir / f"{capture_id}_mat.jpg"
-            overlay_path = self.captures_dir / f"{capture_id}_overlay.jpg"
             meta_path = self.captures_dir / f"{capture_id}_meta.json"
 
             try:
@@ -998,7 +997,6 @@ class AgentManager:
                     [cv2.IMWRITE_JPEG_QUALITY, PHOTO_JPEG_QUALITY],
                 )
                 cv2.imwrite(str(mat_path), mat_img, [cv2.IMWRITE_JPEG_QUALITY, 92])
-                cv2.imwrite(str(overlay_path), mat_img, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
                 raw_url: str | None = None
                 if save_raw:
@@ -1030,6 +1028,7 @@ class AgentManager:
                 meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
                 cls_data = self.classify_image(cropped_image, shape=shape.value)
                 self._record_calibration_scan()
+                self._prune_old_captures()
 
                 return CaptureResponse(
                     capture_id=capture_id,
@@ -1053,8 +1052,6 @@ class AgentManager:
                     rotation_deg=0,
                     classification=cls_data,
                 )
-
-            overlay = self.pipeline.render_debug_overlay(result)
 
             # Slice the rectified board to the detected mat ROI for interactive corner editing.
             mat_img, rx0, ry0 = self._slice_mat_image(
@@ -1081,11 +1078,6 @@ class AgentManager:
                 str(mat_path),
                 mat_img,
                 [cv2.IMWRITE_JPEG_QUALITY, 92],
-            )
-            cv2.imwrite(
-                str(overlay_path),
-                overlay,
-                [cv2.IMWRITE_JPEG_QUALITY, 90],
             )
 
             raw_url = None
@@ -1119,6 +1111,7 @@ class AgentManager:
             meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
             cls_data = self.classify_image(result.cropped_image, shape=det.shape.value)
             self._record_calibration_scan()
+            self._prune_old_captures()
 
             return CaptureResponse(
                 capture_id=capture_id,
@@ -1155,7 +1148,7 @@ class AgentManager:
         self,
         padding_mm: float = 2.0,
         fold_divisor: float = DEFAULT_FOLD_DIVISOR,
-        save_raw: bool = True,
+        save_raw: bool = False,
     ) -> CaptureResponse:
         frame = self._capture_high_res_frame()
         return self.scan_from_image(
@@ -1171,9 +1164,39 @@ class AgentManager:
         if "/" in capture_id or "\\" in capture_id or ".." in capture_id:
             raise VisionError("Érvénytelen capture azonosító.")
         path = self.captures_dir / f"{capture_id}_{variant}.jpg"
+        if not path.is_file() and variant == "overlay":
+            # Overlay is no longer eagerly generated on capture to reduce Pi 400 CPU/SD load.
+            fallback = self.captures_dir / f"{capture_id}_mat.jpg"
+            if fallback.is_file():
+                return fallback
         if not path.is_file():
             raise FileNotFoundError(f"A kért kép nem található: {capture_id}/{variant}")
         return path
+
+    def delete_capture(self, capture_id: str) -> bool:
+        if "/" in capture_id or "\\" in capture_id or ".." in capture_id:
+            raise VisionError("Érvénytelen capture azonosító.")
+        removed = False
+        with self._state_lock:
+            for suffix in ("_cropped.jpg", "_mat.jpg", "_overlay.jpg", "_raw.jpg", "_meta.json"):
+                target = self.captures_dir / f"{capture_id}{suffix}"
+                if target.is_file():
+                    try:
+                        target.unlink()
+                        removed = True
+                    except OSError:
+                        pass
+        return removed
+
+    def _prune_old_captures(self, max_keep: int = 12) -> None:
+        meta_files = sorted(
+            self.captures_dir.glob("*_meta.json"),
+            key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+            reverse=True,
+        )
+        for stale in meta_files[max_keep:]:
+            cid = stale.name[: -len("_meta.json")]
+            self.delete_capture(cid)
 
     def recrop_capture(
         self,

@@ -12,9 +12,12 @@ from szalvetatar.vision.classifier import (
     SuggestedTag,
 )
 from szalvetatar.vision.dedup import (
+    PreparedSiftImage,
     compute_rotation_hashes,
     compute_sift_comparison,
+    match_prepared_sift,
     min_hamming_distances_u64,
+    prepare_sift_image,
     structural_similarity_4rot,
 )
 from szalvetatar.vision.detector import detect_napkin, detect_napkin_with_mask
@@ -35,6 +38,7 @@ __all__ = [
     "LiveCropTracker",
     "NapkinClassification",
     "NapkinClassifier",
+    "PreparedSiftImage",
     "SuggestedTag",
     "VisionError",
     "VisionPipeline",
@@ -49,8 +53,10 @@ __all__ = [
     "detect_napkin",
     "detect_napkin_with_mask",
     "expand_quad",
+    "match_prepared_sift",
     "min_hamming_distances_u64",
     "order_quad_points",
+    "prepare_sift_image",
     "rectify_board",
     "rotate_90",
     "scale_homography_for_resolution",

@@ -7,11 +7,10 @@ import {
   SIZE_CATEGORIES,
   SYMMETRY_PATTERNS,
 } from "../types";
-import type { NapkinItem, QuadNorm, TagSuggestion } from "../types";
+import type { NapkinItem, TagSuggestion } from "../types";
 import BoxSelector from "./BoxSelector";
 import ConfirmModal from "./ConfirmModal";
 import Icon from "./Icon";
-import MatCropCanvas from "./MatCropCanvas";
 import { DetailFormSkeleton } from "./Skeleton";
 import TagSelector from "./TagSelector";
 
@@ -39,8 +38,6 @@ export default function NapkinDetailModal({
   const [item, setItem] = useState<NapkinItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [viewMode, setViewMode] = useState<"cropped" | "mat">("cropped");
-  const [cacheBust, setCacheBust] = useState(Date.now());
 
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
@@ -57,8 +54,7 @@ export default function NapkinDetailModal({
   const [autoSelectedTagKeys, setAutoSelectedTagKeys] = useState<Set<string>>(new Set());
   const [boxCode, setBoxCode] = useState<string | null>(null);
   const [boxEventNote, setBoxEventNote] = useState("");
-  const [quad, setQuad] = useState<QuadNorm | null>(null);
-  const [rotationDeg, setRotationDeg] = useState(0);
+  const [quantity, setQuantity] = useState(1);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const isShaped = sizeCategory === "figurás";
@@ -84,8 +80,7 @@ export default function NapkinDetailModal({
         setHasCenter(flags.hasCenter);
         setTags(data.tag_names);
         setBoxCode(data.box_code);
-        setQuad(data.quad_norm);
-        setRotationDeg(data.rotation_deg);
+        setQuantity(data.quantity ?? 1);
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Betöltési hiba.");
@@ -109,6 +104,7 @@ export default function NapkinDetailModal({
         material,
         symmetry: isShaped ? "" : symmetry,
         border_code: borderCode,
+        quantity: Math.max(1, Math.floor(quantity) || 1),
         box_code: boxCode && boxCode.trim() ? boxCode.trim() : null,
         box_event_note: boxEventNote.trim(),
         tags,
@@ -120,27 +116,6 @@ export default function NapkinDetailModal({
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Mentési hiba.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRecrop = async (nextQuad: QuadNorm, nextRot: number) => {
-    if (!item) return;
-    setBusy(true);
-    setError("");
-    try {
-      const updated = await api.recropNapkin(item.id, nextQuad, nextRot);
-      setItem(updated);
-      setQuad(updated.quad_norm);
-      setRotationDeg(updated.rotation_deg);
-      setFoldedW((updated.width_mm / 10).toFixed(1));
-      setFoldedH((updated.height_mm / 10).toFixed(1));
-      setSizeCategory(updated.size_category);
-      setCacheBust(Date.now());
-      onSaved(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Újravágási hiba.");
     } finally {
       setBusy(false);
     }
@@ -202,19 +177,10 @@ export default function NapkinDetailModal({
           <div className="stage-canvas-wrap">
             {!item ? (
               <div className="skeleton-shimmer" style={{ width: "72%", aspectRatio: "1 / 1", borderRadius: 12, opacity: 0.25 }} />
-            ) : viewMode === "mat" && item.mat_path && quad ? (
-              <MatCropCanvas
-                matUrl={`/api/media/${item.mat_path}?t=${cacheBust}`}
-                quad={quad}
-                rotationDeg={rotationDeg}
-                disabled={busy}
-                onChange={setQuad}
-                onCommit={(q) => void handleRecrop(q, rotationDeg)}
-              />
             ) : (
               <img
                 className="stage-media"
-                src={`/api/media/${item.cropped_path}?t=${cacheBust}`}
+                src={`/api/media/${item.cropped_path}`}
                 alt={item.name || "Szalvéta"}
               />
             )}
@@ -222,61 +188,17 @@ export default function NapkinDetailModal({
           {item && (
             <div className="stage-bar">
               <div className="stage-bar-group">
-                {item.mat_path && quad && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn-dark btn-dark-icon"
-                      title="Forgatás balra 90°"
-                      aria-label="Forgatás balra 90°"
-                      disabled={busy}
-                      onClick={() => void handleRecrop(quad, (rotationDeg + 270) % 360)}
-                    >
-                      <Icon name="rotate_left" size={18} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-dark btn-dark-icon"
-                      title="Forgatás jobbra 90°"
-                      aria-label="Forgatás jobbra 90°"
-                      disabled={busy}
-                      onClick={() => void handleRecrop(quad, (rotationDeg + 90) % 360)}
-                    >
-                      <Icon name="rotate_right" size={18} />
-                    </button>
-                  </>
-                )}
                 <a
-                  className="btn-dark btn-dark-icon"
+                  className="btn-dark"
                   href={`/api/media/${item.cropped_path}`}
                   download={`szalveta_${item.id}.jpg`}
                   title="Kép letöltése"
-                  aria-label="Kép letöltése"
                   style={{ textDecoration: "none" }}
                 >
                   <Icon name="download" size={18} />
+                  Letöltés
                 </a>
               </div>
-              {item.mat_path && (
-                <div className="stage-bar-group">
-                  <button
-                    type="button"
-                    className={`btn-dark${viewMode === "cropped" ? " active" : ""}`}
-                    onClick={() => setViewMode("cropped")}
-                  >
-                    <Icon name="image" size={16} />
-                    Kivágva
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn-dark${viewMode === "mat" ? " active" : ""}`}
-                    onClick={() => setViewMode("mat")}
-                  >
-                    <Icon name="tune" size={16} />
-                    Újravágás
-                  </button>
-                </div>
-              )}
             </div>
           )}
         </section>
@@ -460,6 +382,42 @@ export default function NapkinDetailModal({
                     </div>
                   )}
                   <TagSelector selected={tags} onChange={setTags} />
+                </div>
+
+                <div className="field">
+                  <div className="field-row">
+                    <span className="field-label">Darabszám</span>
+                    <div className="qty-stepper">
+                      <button
+                        type="button"
+                        className="qty-stepper-btn"
+                        disabled={quantity <= 1}
+                        aria-label="Kevesebb"
+                        onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                      >
+                        <Icon name="remove" size={16} />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        className="qty-stepper-input"
+                        value={quantity}
+                        aria-label="Darabszám"
+                        onChange={(e) => {
+                          const v = Number.parseInt(e.target.value, 10);
+                          if (Number.isFinite(v) && v >= 1) setQuantity(v);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="qty-stepper-btn"
+                        aria-label="Több"
+                        onClick={() => setQuantity((q) => q + 1)}
+                      >
+                        <Icon name="add" size={16} />
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="field">

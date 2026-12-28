@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { BORDER_CODES, MATERIALS, SIZE_CATEGORIES, SYMMETRY_PATTERNS } from "../types";
 import type { NapkinItem } from "../types";
@@ -7,18 +7,28 @@ import NapkinDetailModal from "./NapkinDetailModal";
 import { CatalogGridSkeleton } from "./Skeleton";
 import TagSelector from "./TagSelector";
 
+const PAGE_SIZE = 24;
+
 interface CatalogViewProps {
   initialBoxFilter: string;
   onClearInitialBoxFilter: () => void;
+  initialNapkinId?: number | null;
+  onClearInitialNapkinId?: () => void;
 }
 
 export default function CatalogView({
   initialBoxFilter,
   onClearInitialBoxFilter,
+  initialNapkinId = null,
+  onClearInitialNapkinId,
 }: CatalogViewProps) {
   const [items, setItems] = useState<NapkinItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const scrollRef = useRef<HTMLElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const reqIdRef = useRef(0);
 
   const [q, setQ] = useState("");
   const [sizeCategory, setSizeCategory] = useState("");
@@ -31,11 +41,20 @@ export default function CatalogView({
   const [tagMode, setTagMode] = useState<"and" | "or">("and");
   const [minSize, setMinSize] = useState("");
   const [maxSize, setMaxSize] = useState("");
+  const [minQuantity, setMinQuantity] = useState("");
+  const [maxQuantity, setMaxQuantity] = useState("");
   const [sort, setSort] = useState("newest");
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [activeId, setActiveId] = useState<number | null>(null);
+  const [activeId, setActiveId] = useState<number | null>(initialNapkinId);
   const [showFilters, setShowFilters] = useState(true);
+
+  useEffect(() => {
+    if (initialNapkinId !== null) {
+      setActiveId(initialNapkinId);
+      onClearInitialNapkinId?.();
+    }
+  }, [initialNapkinId, onClearInitialNapkinId]);
 
   useEffect(() => {
     if (initialBoxFilter) {
@@ -44,34 +63,99 @@ export default function CatalogView({
     }
   }, [initialBoxFilter, onClearInitialBoxFilter]);
 
+  const buildFilterParams = useCallback(
+    () => ({
+      q,
+      tags,
+      tag_mode: tagMode,
+      size_category: sizeCategory,
+      material,
+      symmetry,
+      border_code: borderCode,
+      box_code: boxCode,
+      status,
+      min_size_cm: minSize,
+      max_size_cm: maxSize,
+      min_quantity: minQuantity,
+      max_quantity: maxQuantity,
+      sort,
+    }),
+    [
+      q,
+      tags,
+      tagMode,
+      sizeCategory,
+      material,
+      symmetry,
+      borderCode,
+      boxCode,
+      status,
+      minSize,
+      maxSize,
+      minQuantity,
+      maxQuantity,
+      sort,
+    ],
+  );
+
   const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
       const res = await api.listNapkins({
-        q,
-        tags,
-        tag_mode: tagMode,
-        size_category: sizeCategory,
-        material,
-        symmetry,
-        border_code: borderCode,
-        box_code: boxCode,
-        status,
-        min_size_cm: minSize,
-        max_size_cm: maxSize,
-        sort,
+        ...buildFilterParams(),
+        limit: PAGE_SIZE,
+        offset: 0,
       });
+      if (reqId !== reqIdRef.current) return;
       setItems(res.items);
       setTotal(res.total);
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
-  }, [q, tags, tagMode, sizeCategory, material, symmetry, borderCode, boxCode, status, minSize, maxSize, sort]);
+  }, [buildFilterParams]);
+
+  const loadMore = useCallback(async () => {
+    if (loading || loadingMore || items.length >= total) return;
+    const reqId = reqIdRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await api.listNapkins({
+        ...buildFilterParams(),
+        limit: PAGE_SIZE,
+        offset: items.length,
+      });
+      if (reqId !== reqIdRef.current) return;
+      setItems((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const next = res.items.filter((it) => !seen.has(it.id));
+        return next.length > 0 ? [...prev, ...next] : prev;
+      });
+      setTotal(res.total);
+    } finally {
+      if (reqId === reqIdRef.current) setLoadingMore(false);
+    }
+  }, [buildFilterParams, items.length, loading, loadingMore, total]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 150);
     return () => window.clearTimeout(t);
   }, [load]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || items.length >= total) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void loadMore();
+        }
+      },
+      { root: scrollRef.current, rootMargin: "320px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [items.length, loadMore, total]);
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
@@ -96,6 +180,8 @@ export default function CatalogView({
       if (borderCode) sp.set("border_code", borderCode);
       if (boxCode.trim()) sp.set("box_code", boxCode.trim());
       if (status !== "all") sp.set("status", status);
+      if (minQuantity.trim()) sp.set("min_quantity", minQuantity.trim());
+      if (maxQuantity.trim()) sp.set("max_quantity", maxQuantity.trim());
     }
     window.location.href = `/api/export/zip?${sp.toString()}`;
   };
@@ -111,6 +197,8 @@ export default function CatalogView({
     setTags([]);
     setMinSize("");
     setMaxSize("");
+    setMinQuantity("");
+    setMaxQuantity("");
     setSort("newest");
   };
 
@@ -124,11 +212,13 @@ export default function CatalogView({
       status !== "all" ||
       tags.length > 0 ||
       minSize ||
-      maxSize,
+      maxSize ||
+      minQuantity ||
+      maxQuantity,
   );
 
   return (
-    <main className="page-scroll">
+    <main className="page-scroll" ref={scrollRef}>
       <div className="toolbar">
         <div className="input-with-icon" style={{ flex: "1 1 220px", maxWidth: 320 }}>
           <Icon name="search" size={16} />
@@ -316,6 +406,7 @@ export default function CatalogView({
                   { id: "name", label: "Név" },
                   { id: "size_asc", label: "Méret ↑" },
                   { id: "size_desc", label: "Méret ↓" },
+                  { id: "quantity_desc", label: "Darab ↓" },
                 ].map((opt) => (
                   <button
                     key={opt.id}
@@ -326,6 +417,65 @@ export default function CatalogView({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Darabszám</span>
+            <div className="field-row" style={{ flexWrap: "wrap", gap: 10 }}>
+              <div className="chip-group">
+                <button
+                  type="button"
+                  className={`chip${minQuantity === "" && maxQuantity === "" ? " active" : ""}`}
+                  onClick={() => {
+                    setMinQuantity("");
+                    setMaxQuantity("");
+                  }}
+                >
+                  Mind
+                </button>
+                <button
+                  type="button"
+                  className={`chip${minQuantity === "2" && maxQuantity === "" ? " active" : ""}`}
+                  onClick={() => {
+                    setMinQuantity("2");
+                    setMaxQuantity("");
+                  }}
+                >
+                  Több darabos (2+)
+                </button>
+                <button
+                  type="button"
+                  className={`chip${minQuantity === "1" && maxQuantity === "1" ? " active" : ""}`}
+                  onClick={() => {
+                    setMinQuantity("1");
+                    setMaxQuantity("1");
+                  }}
+                >
+                  Csak 1 db
+                </button>
+              </div>
+              <div className="chip-group" style={{ alignItems: "center" }}>
+                <input
+                  type="number"
+                  min={1}
+                  className="input tabular"
+                  style={{ width: 76, height: 30 }}
+                  placeholder="min db"
+                  value={minQuantity}
+                  onChange={(e) => setMinQuantity(e.target.value)}
+                />
+                <span className="muted">–</span>
+                <input
+                  type="number"
+                  min={1}
+                  className="input tabular"
+                  style={{ width: 76, height: 30 }}
+                  placeholder="max db"
+                  value={maxQuantity}
+                  onChange={(e) => setMaxQuantity(e.target.value)}
+                />
               </div>
             </div>
           </div>
@@ -393,6 +543,9 @@ export default function CatalogView({
                     alt={item.name || codeLine}
                     loading="lazy"
                   />
+                  {item.quantity > 1 && (
+                    <span className="card-qty-badge">×{item.quantity} db</span>
+                  )}
                 </div>
                 <div className="napkin-card-body">
                   <div className="napkin-card-title">{item.name || codeLine}</div>
@@ -417,6 +570,28 @@ export default function CatalogView({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {items.length > 0 && items.length < total && (
+        <div
+          ref={sentinelRef}
+          style={{
+            display: "flex",
+            justifyContent: "center",
+            padding: "16px 0 8px",
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={loadingMore}
+            onClick={() => void loadMore()}
+          >
+            {loadingMore
+              ? "Továbbiak betöltése..."
+              : `Továbbiak betöltése (${items.length} / ${total})`}
+          </button>
         </div>
       )}
 

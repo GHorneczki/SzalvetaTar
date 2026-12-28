@@ -22,8 +22,30 @@ import MjpegStream, { STREAM_CLIENT_ID } from "./MjpegStream";
 import TagSelector from "./TagSelector";
 
 const LAST_BOX_KEY = "szalvetatar_last_box";
+const READY_STREAM_MODE_KEY = "szalvetatar_ready_stream_mode";
+const REVIEW_PREVIEW_MODE_KEY = "szalvetatar_review_preview_mode";
 const RECAL_AGE_SECONDS = 3600;
 const RECAL_SCAN_THRESHOLD = 50;
+
+function readReadyStreamMode(): ReadyStreamMode {
+  try {
+    const val = window.localStorage.getItem(READY_STREAM_MODE_KEY);
+    if (val === "overlay" || val === "crop" || val === "mat") return val;
+  } catch {
+    // ignore storage errors
+  }
+  return "overlay";
+}
+
+function readReviewPreviewMode(): "mat" | "cropped" {
+  try {
+    const val = window.localStorage.getItem(REVIEW_PREVIEW_MODE_KEY);
+    if (val === "mat" || val === "cropped") return val;
+  } catch {
+    // ignore storage errors
+  }
+  return "cropped";
+}
 
 function foldHu(value: string): string {
   return value
@@ -73,14 +95,20 @@ export default function ScanWorkspace({
   const [notice, setNotice] = useState<string>("");
   const [streamKey, setStreamKey] = useState(0);
   const [initializedStep, setInitializedStep] = useState(false);
-  const [readyStreamMode, setReadyStreamMode] = useState<ReadyStreamMode>("overlay");
+  const [readyStreamMode, setReadyStreamMode] = useState<ReadyStreamMode>(() =>
+    readReadyStreamMode(),
+  );
 
-  const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
+  const [calibration, setCalibration] = useState<CalibrationResult | null>(
+    null,
+  );
   const [capture, setCapture] = useState<CaptureResult | null>(null);
   const [initialQuad, setInitialQuad] = useState<QuadNorm | null>(null);
   const [quad, setQuad] = useState<QuadNorm | null>(null);
   const [rotationDeg, setRotationDeg] = useState(0);
-  const [previewMode, setPreviewMode] = useState<"mat" | "cropped">("cropped");
+  const [previewMode, setPreviewMode] = useState<"mat" | "cropped">(() =>
+    readReviewPreviewMode(),
+  );
   const [imgCacheBust, setImgCacheBust] = useState(0);
   const [dismissedDupAlert, setDismissedDupAlert] = useState(false);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
@@ -103,12 +131,19 @@ export default function ScanWorkspace({
   const [hasCenter, setHasCenter] = useState(true);
   const [tags, setTags] = useState<string[]>([]);
   const [suggestedTags, setSuggestedTags] = useState<TagSuggestion[]>([]);
-  const [autoSelectedTagKeys, setAutoSelectedTagKeys] = useState<Set<string>>(new Set());
+  const [autoSelectedTagKeys, setAutoSelectedTagKeys] = useState<Set<string>>(
+    new Set(),
+  );
   const [boxCode, setBoxCode] = useState<string | null>(null);
-  const [lastUsedBoxCode, setLastUsedBoxCode] = useState<string | null>(() => readStoredLastBox());
+  const [lastUsedBoxCode, setLastUsedBoxCode] = useState<string | null>(() =>
+    readStoredLastBox(),
+  );
+  const [quantity, setQuantity] = useState(1);
 
   const isShaped = sizeCategory === "figurás";
-  const borderCode = isShaped ? "" : borderCodeFromFlags(hasEdge, hasCorner, hasCenter);
+  const borderCode = isShaped
+    ? ""
+    : borderCodeFromFlags(hasEdge, hasCorner, hasCenter);
 
   // Initialize lastUsedBoxCode from backend if localStorage is empty
   useEffect(() => {
@@ -152,16 +187,41 @@ export default function ScanWorkspace({
     }
   }, [status.calibrated_at, snoozedCalAt]);
 
-  const ageSinceSnooze = Math.max(0, (status.calibration_age_seconds ?? 0) - snoozedAtAge);
-  const scansSinceSnooze = Math.max(0, (status.scans_since_calibration ?? 0) - snoozedAtScans);
+  const ageSinceSnooze = Math.max(
+    0,
+    (status.calibration_age_seconds ?? 0) - snoozedAtAge,
+  );
+  const scansSinceSnooze = Math.max(
+    0,
+    (status.scans_since_calibration ?? 0) - snoozedAtScans,
+  );
   const shouldPromptRecalibrate =
     step === "ready" &&
     status.calibrated &&
-    (ageSinceSnooze >= RECAL_AGE_SECONDS || scansSinceSnooze >= RECAL_SCAN_THRESHOLD);
+    (ageSinceSnooze >= RECAL_AGE_SECONDS ||
+      scansSinceSnooze >= RECAL_SCAN_THRESHOLD);
 
   const handleSnoozeRecal = () => {
     setSnoozedAtAge(status.calibration_age_seconds ?? 0);
     setSnoozedAtScans(status.scans_since_calibration ?? 0);
+  };
+
+  const updateReadyStreamMode = (mode: ReadyStreamMode) => {
+    setReadyStreamMode(mode);
+    try {
+      window.localStorage.setItem(READY_STREAM_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const updatePreviewMode = (mode: "mat" | "cropped") => {
+    setPreviewMode(mode);
+    try {
+      window.localStorage.setItem(REVIEW_PREVIEW_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const applyCapture = useCallback(
@@ -175,8 +235,10 @@ export default function ScanWorkspace({
       setFoldedH(res.folded_height_cm.toFixed(1));
       setName("");
       setNotes("");
+      setQuantity(1);
       const cls = res.classification;
-      const isFiguras = res.suggested_size_category === "figurás" || res.shape === "figurás";
+      const isFiguras =
+        res.suggested_size_category === "figurás" || res.shape === "figurás";
       setMaterial(cls?.material || "T");
       if (!isFiguras && cls?.symmetry) {
         setSymmetry(cls.symmetry);
@@ -201,8 +263,7 @@ export default function ScanWorkspace({
       setBoxCode(lastUsedBoxCode ?? readStoredLastBox());
       setDismissedDupAlert(false);
       setCompareModalOpen((res.duplicates?.length ?? 0) > 0);
-      // Open directly on the cut-out image after capture
-      setPreviewMode("cropped");
+      // Preserve the user's preferred post-capture view across scans
       setImgCacheBust(Date.now());
       setStep("review");
     },
@@ -217,7 +278,11 @@ export default function ScanWorkspace({
       await onRefreshStatus();
       setStreamKey((k) => k + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Nem sikerült megnyitni a kamerát.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Nem sikerült megnyitni a kamerát.",
+      );
     } finally {
       setBusy(false);
     }
@@ -256,7 +321,11 @@ export default function ScanWorkspace({
       await onRefreshStatus();
       setStep("ready");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Nem sikerült rögzíteni a referenciaképet.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Nem sikerült rögzíteni a referenciaképet.",
+      );
     } finally {
       setCapturingCamera(false);
       setStreamKey((k) => k + 1);
@@ -277,7 +346,11 @@ export default function ScanWorkspace({
       await onRefreshStatus();
       applyCapture(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Nem sikerült elkészíteni a képet.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Nem sikerült elkészíteni a képet.",
+      );
     } finally {
       setCapturingCamera(false);
       if (!succeeded) {
@@ -293,7 +366,11 @@ export default function ScanWorkspace({
       setBusy(true);
       setError("");
       try {
-        const res = await api.recropCapture(capture.capture_id, nextQuad, nextRot);
+        const res = await api.recropCapture(
+          capture.capture_id,
+          nextQuad,
+          nextRot,
+        );
         setCapture(res);
         setQuad(res.quad_norm);
         setRotationDeg(res.rotation_deg);
@@ -303,13 +380,13 @@ export default function ScanWorkspace({
         if (res.classification?.suggested_tags) {
           setSuggestedTags(res.classification.suggested_tags);
         }
-        setDismissedDupAlert(false);
-        if ((res.duplicates?.length ?? 0) > 0) {
-          setCompareModalOpen(true);
-        }
         setImgCacheBust(Date.now());
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Nem sikerült újravágni a képet.");
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Nem sikerült újravágni a képet.",
+        );
       } finally {
         setBusy(false);
       }
@@ -318,9 +395,25 @@ export default function ScanWorkspace({
   );
 
   const handleRotate = async (deltaDeg: number) => {
-    if (!capture || !quad) return;
-    const nextRot = ((rotationDeg + deltaDeg) % 360 + 360) % 360;
-    await applyRecrop(quad, nextRot);
+    if (!capture) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.rotateCapture(capture.capture_id, deltaDeg > 0);
+      const nextRot = (((rotationDeg + deltaDeg) % 360) + 360) % 360;
+      setRotationDeg(nextRot);
+      setFoldedW(foldedH);
+      setFoldedH(foldedW);
+      setImgCacheBust(Date.now());
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Nem sikerült elforgatni a képet.",
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSymmetrySelect = (pattern: string) => {
@@ -332,7 +425,10 @@ export default function ScanWorkspace({
     }
   };
 
-  const handleBorderToggle = (which: "edge" | "corner" | "center", value: boolean) => {
+  const handleBorderToggle = (
+    which: "edge" | "corner" | "center",
+    value: boolean,
+  ) => {
     const nextEdge = which === "edge" ? value : hasEdge;
     const nextCorner = which === "corner" ? value : hasCorner;
     const nextCenter = which === "center" ? value : hasCenter;
@@ -361,11 +457,13 @@ export default function ScanWorkspace({
     try {
       const wMm = Math.max(
         1,
-        parseFloat(foldedW.replace(",", ".")) * 10 || capture.folded_width_cm * 10,
+        parseFloat(foldedW.replace(",", ".")) * 10 ||
+          capture.folded_width_cm * 10,
       );
       const hMm = Math.max(
         1,
-        parseFloat(foldedH.replace(",", ".")) * 10 || capture.folded_height_cm * 10,
+        parseFloat(foldedH.replace(",", ".")) * 10 ||
+          capture.folded_height_cm * 10,
       );
       const saved = await api.commitScan({
         capture_id: capture.capture_id,
@@ -374,16 +472,21 @@ export default function ScanWorkspace({
         width_mm: wMm,
         height_mm: hMm,
         size_category: sizeCategory,
-        shape: isShaped ? "figurás" : sizeCategory === "kerek" ? "kerek" : capture.shape,
+        shape: isShaped
+          ? "figurás"
+          : sizeCategory === "kerek"
+            ? "kerek"
+            : capture.shape,
         material,
         symmetry: isShaped ? "" : symmetry,
         border_code: borderCode,
         rotation_deg: rotationDeg,
+        quantity: Math.max(1, Math.floor(quantity) || 1),
         box_code: boxCode || null,
         tags,
         auto_tags: tags.filter((t) => autoSelectedTagKeys.has(foldHu(t))),
         quad_norm: quad,
-        save_raw: true,
+        save_raw: false,
       });
       if (saved.box_code) {
         setLastUsedBoxCode(saved.box_code);
@@ -422,7 +525,11 @@ export default function ScanWorkspace({
       setStreamKey((k) => k + 1);
       return;
     }
-    if (target === "ready" && status.calibrated && status.has_empty_mat_reference) {
+    if (
+      target === "ready" &&
+      status.calibrated &&
+      status.has_empty_mat_reference
+    ) {
       setCapture(null);
       setError("");
       setStep("ready");
@@ -433,7 +540,11 @@ export default function ScanWorkspace({
   const streamView = step === "ready" ? readyStreamMode : "full";
   // Pause MJPEG stream politely when tab is hidden so sockets stay completely free
   const showLiveStream =
-    isActive && step !== "review" && !capturingCamera && status.online && status.camera_open;
+    isActive &&
+    step !== "review" &&
+    !capturingCamera &&
+    status.online &&
+    status.camera_open;
 
   const calDone = status.calibrated;
   const refDone = status.calibrated && status.has_empty_mat_reference;
@@ -445,18 +556,21 @@ export default function ScanWorkspace({
       {/* Left side: live camera feed OR interactive crop canvas */}
       <section className="stage-pane">
         <div className="stage-canvas-wrap">
-          {step !== "review" && status.online && status.camera_open && !capturingCamera && (
-            <button
-              type="button"
-              className="stage-float-btn"
-              title="Élőkép frissítése"
-              aria-label="Élőkép frissítése"
-              disabled={busy}
-              onClick={() => setStreamKey((k) => k + 1)}
-            >
-              <Icon name="refresh" size={20} />
-            </button>
-          )}
+          {step !== "review" &&
+            status.online &&
+            status.camera_open &&
+            !capturingCamera && (
+              <button
+                type="button"
+                className="stage-float-btn"
+                title="Élőkép frissítése"
+                aria-label="Élőkép frissítése"
+                disabled={busy}
+                onClick={() => setStreamKey((k) => k + 1)}
+              >
+                <Icon name="refresh" size={20} />
+              </button>
+            )}
 
           {step === "review" && capture && quad ? (
             previewMode === "mat" ? (
@@ -482,7 +596,11 @@ export default function ScanWorkspace({
                   <Icon name="photo_camera" size={30} />
                 </div>
                 <span className="stage-empty-title">{captureLabel}</span>
-                <div className="m3-progress-track" role="progressbar" aria-label={captureLabel}>
+                <div
+                  className="m3-progress-track"
+                  role="progressbar"
+                  aria-label={captureLabel}
+                >
                   <div className="m3-progress-bar" />
                 </div>
               </div>
@@ -556,7 +674,7 @@ export default function ScanWorkspace({
                   type="button"
                   className={`btn-dark${previewMode === "cropped" ? " active" : ""}`}
                   title="Kivágott szalvéta nézet"
-                  onClick={() => setPreviewMode("cropped")}
+                  onClick={() => updatePreviewMode("cropped")}
                 >
                   <Icon name="image" size={16} />
                   Kivágva
@@ -565,7 +683,7 @@ export default function ScanWorkspace({
                   type="button"
                   className={`btn-dark${previewMode === "mat" ? " active" : ""}`}
                   title="Sarokpontok szerkesztése a filcen"
-                  onClick={() => setPreviewMode("mat")}
+                  onClick={() => updatePreviewMode("mat")}
                 >
                   <Icon name="tune" size={16} />
                   Körvonal
@@ -574,7 +692,10 @@ export default function ScanWorkspace({
             </>
           ) : (
             <>
-              <div className="stage-bar-group" style={{ color: "#9aa0a6", fontSize: 12 }}>
+              <div
+                className="stage-bar-group"
+                style={{ color: "#9aa0a6", fontSize: 12 }}
+              >
                 {step === "ready" ? "Élő nézet" : "Teljes kép"}
               </div>
               <div className="stage-bar-group">
@@ -586,7 +707,7 @@ export default function ScanWorkspace({
                       title="Élő keret"
                       aria-label="Élő keret"
                       disabled={busy}
-                      onClick={() => setReadyStreamMode("overlay")}
+                      onClick={() => updateReadyStreamMode("overlay")}
                     >
                       <Icon name="crop_free" size={18} />
                     </button>
@@ -596,7 +717,7 @@ export default function ScanWorkspace({
                       title="Élő vágás"
                       aria-label="Élő vágás"
                       disabled={busy}
-                      onClick={() => setReadyStreamMode("crop")}
+                      onClick={() => updateReadyStreamMode("crop")}
                     >
                       <Icon name="crop" size={18} />
                     </button>
@@ -606,7 +727,7 @@ export default function ScanWorkspace({
                       title="Nyers filc"
                       aria-label="Nyers filc"
                       disabled={busy}
-                      onClick={() => setReadyStreamMode("mat")}
+                      onClick={() => updateReadyStreamMode("mat")}
                     >
                       <Icon name="grid_off" size={18} />
                     </button>
@@ -627,12 +748,19 @@ export default function ScanWorkspace({
             onClick={() => handleStepperClick("calibrate")}
           >
             <span className="stepper-b-dot">
-              {calDone && step !== "calibrate" ? <Icon name="check" size={16} /> : "1"}
+              {calDone && step !== "calibrate" ? (
+                <Icon name="check" size={16} />
+              ) : (
+                "1"
+              )}
             </span>
             <span className="stepper-b-label">Kalibráció</span>
           </button>
 
-          <span className={`stepper-b-line${calDone ? " done" : ""}`} aria-hidden="true" />
+          <span
+            className={`stepper-b-line${calDone ? " done" : ""}`}
+            aria-hidden="true"
+          />
 
           <button
             type="button"
@@ -641,12 +769,19 @@ export default function ScanWorkspace({
             onClick={() => handleStepperClick("reference")}
           >
             <span className="stepper-b-dot">
-              {refDone && step !== "reference" ? <Icon name="check" size={16} /> : "2"}
+              {refDone && step !== "reference" ? (
+                <Icon name="check" size={16} />
+              ) : (
+                "2"
+              )}
             </span>
             <span className="stepper-b-label">Referencia</span>
           </button>
 
-          <span className={`stepper-b-line${refDone ? " done" : ""}`} aria-hidden="true" />
+          <span
+            className={`stepper-b-line${refDone ? " done" : ""}`}
+            aria-hidden="true"
+          />
 
           <button
             type="button"
@@ -670,7 +805,9 @@ export default function ScanWorkspace({
 
           {step === "calibrate" && (
             <div className="step-card">
-              <p className="step-instruction">Helyezd a kalibrációs lapot a fekete filcre.</p>
+              <p className="step-instruction">
+                Helyezd a kalibrációs lapot a fekete filcre.
+              </p>
               <button
                 type="button"
                 className="btn btn-primary btn-lg"
@@ -689,7 +826,9 @@ export default function ScanWorkspace({
                 <div className="step-meta tabular">
                   <span>Markerek: {calibration.detected_markers}</span>
                   <span>Sarkok: {calibration.detected_corners}</span>
-                  <span>Hiba: {calibration.reprojection_error_mm.toFixed(2)} mm</span>
+                  <span>
+                    Hiba: {calibration.reprojection_error_mm.toFixed(2)} mm
+                  </span>
                 </div>
               )}
               <p className="step-instruction">
@@ -712,7 +851,11 @@ export default function ScanWorkspace({
               {shouldPromptRecalibrate && (
                 <div className="recal-banner" role="alert">
                   <div className="recal-banner-head">
-                    <Icon name="schedule" size={18} style={{ color: "var(--warn)", marginTop: 1 }} />
+                    <Icon
+                      name="schedule"
+                      size={18}
+                      style={{ color: "var(--warn)", marginTop: 1 }}
+                    />
                     <span>
                       {ageSinceSnooze >= RECAL_AGE_SECONDS
                         ? `Több mint ${Math.floor(ageSinceSnooze / 60)} perce volt az utolsó kalibráció.`
@@ -721,7 +864,11 @@ export default function ScanWorkspace({
                     </span>
                   </div>
                   <div className="recal-banner-actions">
-                    <button type="button" className="btn btn-sm" onClick={handleSnoozeRecal}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleSnoozeRecal}
+                    >
                       Nem, folytatás
                     </button>
                     <button
@@ -736,7 +883,8 @@ export default function ScanWorkspace({
               )}
 
               <p className="step-instruction">
-                Helyezd a szétterített szalvétát a fekete filcre, majd készíts fényképet.
+                Helyezd a szétterített szalvétát a fekete filcre, majd készíts
+                fényképet.
               </p>
               <button
                 type="button"
@@ -767,14 +915,44 @@ export default function ScanWorkspace({
                           alt={`#${d.napkin_id}`}
                         />
                         <div className="dup-meta">
-                          <span className="dup-title">
-                            {d.name || `Szalvéta #${d.napkin_id}`}
-                          </span>
-                          <span className="muted tabular">
-                            #{d.napkin_id} · {d.box_code ? `Doboz: #${d.box_code}` : "Nincs dobozban"}
+                          <a
+                            className="meta-link-light dup-title"
+                            href={`/?tab=catalog&napkin=${d.napkin_id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <span>{d.name || `Szalvéta #${d.napkin_id}`}</span>
+                            <Icon name="open_in_new" size={13} />
+                          </a>
+                          <span
+                            className="muted tabular"
+                            style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginTop: 2 }}
+                          >
+                            <span>#{d.napkin_id}</span>
+                            {d.width_mm && d.height_mm ? (
+                              <span>
+                                · {(d.width_mm / 10).toFixed(1)}×{(d.height_mm / 10).toFixed(1)} cm
+                              </span>
+                            ) : null}
+                            {d.box_code ? (
+                              <a
+                                className="meta-link-light"
+                                href={`/?tab=boxes&box=${encodeURIComponent(d.box_code)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                #{d.box_code}
+                                <Icon name="open_in_new" size={12} />
+                              </a>
+                            ) : (
+                              <span>· Nincs dobozban</span>
+                            )}
+                            {d.quantity && d.quantity > 1 ? <span>· {d.quantity} db</span> : null}
                           </span>
                         </div>
-                        <span className="dup-score tabular">{Math.round(d.similarity * 100)}%</span>
+                        <span className="dup-score tabular">
+                          {Math.round(d.similarity * 100)}%
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -799,7 +977,7 @@ export default function ScanWorkspace({
                       className="btn btn-sm btn-danger"
                       onClick={handleDiscardCapture}
                     >
-                      Elvetés (már megvan)
+                      Elvetés
                     </button>
                   </div>
                 </div>
@@ -867,7 +1045,9 @@ export default function ScanWorkspace({
                       onClick={() => setMaterial(m.code)}
                     >
                       <span>{m.code}</span>
-                      <span style={{ opacity: 0.72, fontWeight: 400 }}>{m.label}</span>
+                      <span style={{ opacity: 0.72, fontWeight: 400 }}>
+                        {m.label}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -878,10 +1058,14 @@ export default function ScanWorkspace({
               <div className="field">
                 <div className="field-row">
                   <span className="field-label">Mátrix</span>
-                  {!isShaped && <span className="code-badge">{borderCode}</span>}
+                  {!isShaped && (
+                    <span className="code-badge">{borderCode}</span>
+                  )}
                 </div>
                 {isShaped ? (
-                  <span className="muted">Figurás szalvétánál nincs mátrix kategorizáció.</span>
+                  <span className="muted">
+                    Figurás szalvétánál nincs mátrix kategorizáció.
+                  </span>
                 ) : (
                   <>
                     <div className="chip-group">
@@ -901,7 +1085,9 @@ export default function ScanWorkspace({
                         <input
                           type="checkbox"
                           checked={hasEdge}
-                          onChange={(e) => handleBorderToggle("edge", e.target.checked)}
+                          onChange={(e) =>
+                            handleBorderToggle("edge", e.target.checked)
+                          }
                         />
                         Van széle
                       </label>
@@ -909,7 +1095,9 @@ export default function ScanWorkspace({
                         <input
                           type="checkbox"
                           checked={hasCorner}
-                          onChange={(e) => handleBorderToggle("corner", e.target.checked)}
+                          onChange={(e) =>
+                            handleBorderToggle("corner", e.target.checked)
+                          }
                         />
                         Van sarka
                       </label>
@@ -917,7 +1105,9 @@ export default function ScanWorkspace({
                         <input
                           type="checkbox"
                           checked={hasCenter}
-                          onChange={(e) => handleBorderToggle("center", e.target.checked)}
+                          onChange={(e) =>
+                            handleBorderToggle("center", e.target.checked)
+                          }
                         />
                         Teljes
                       </label>
@@ -1003,6 +1193,44 @@ export default function ScanWorkspace({
               <hr className="divider" />
 
               <div className="field">
+                <div className="field-row">
+                  <span className="field-label">Darabszám</span>
+                  <div className="qty-stepper">
+                    <button
+                      type="button"
+                      className="qty-stepper-btn"
+                      disabled={quantity <= 1}
+                      aria-label="Kevesebb"
+                      onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    >
+                      <Icon name="remove" size={16} />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      className="qty-stepper-input"
+                      value={quantity}
+                      aria-label="Darabszám"
+                      onChange={(e) => {
+                        const v = Number.parseInt(e.target.value, 10);
+                        if (Number.isFinite(v) && v >= 1) setQuantity(v);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="qty-stepper-btn"
+                      aria-label="Több"
+                      onClick={() => setQuantity((q) => q + 1)}
+                    >
+                      <Icon name="add" size={16} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <hr className="divider" />
+
+              <div className="field">
                 <span className="field-label">Név / megjegyzés</span>
                 <input
                   className="input"
@@ -1052,6 +1280,12 @@ export default function ScanWorkspace({
           duplicates={duplicates}
           onKeep={() => setCompareModalOpen(false)}
           onDiscard={handleDiscardCapture}
+          onQuantityUpdated={(match, newQty) => {
+            setNotice(
+              `A(z) #${match.napkin_id} szalvéta darabszáma frissítve: ${newQty} db.`,
+            );
+            handleDiscardCapture();
+          }}
         />
       )}
     </main>

@@ -6,8 +6,33 @@ import Icon from "./components/Icon";
 import ScanWorkspace from "./components/ScanWorkspace";
 import type { AppTab, ScannerStatus } from "./types";
 
+function parseInitialRoute(): {
+  tab: AppTab;
+  napkinId: number | null;
+  boxCode: string;
+} {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawNapkin = params.get("napkin");
+    const parsedNapkin = rawNapkin ? Number.parseInt(rawNapkin, 10) : NaN;
+    const napkinId = Number.isFinite(parsedNapkin) && parsedNapkin > 0 ? parsedNapkin : null;
+    const boxCode = params.get("box")?.trim() || "";
+    const tabParam = params.get("tab");
+    if (tabParam === "catalog" || napkinId !== null) {
+      return { tab: "catalog", napkinId, boxCode: "" };
+    }
+    if (tabParam === "boxes" || boxCode) {
+      return { tab: "boxes", napkinId: null, boxCode };
+    }
+  } catch {
+    // ignore invalid query strings
+  }
+  return { tab: "scan", napkinId: null, boxCode: "" };
+}
+
 export default function App() {
-  const [tab, setTab] = useState<AppTab>("scan");
+  const [initialRoute] = useState(parseInitialRoute);
+  const [tab, setTab] = useState<AppTab>(initialRoute.tab);
   const [status, setStatus] = useState<ScannerStatus>({
     online: false,
     camera_open: false,
@@ -15,6 +40,8 @@ export default function App() {
     has_empty_mat_reference: false,
   });
   const [catalogBoxFilter, setCatalogBoxFilter] = useState<string>("");
+  const [initialNapkinId, setInitialNapkinId] = useState<number | null>(initialRoute.napkinId);
+  const [initialSummaryBoxCode, setInitialSummaryBoxCode] = useState<string>(initialRoute.boxCode);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -31,10 +58,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (tab !== "scan") return;
     void refreshStatus();
-    const timer = window.setInterval(() => void refreshStatus(), 6000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshStatus();
+    }, 6000);
     return () => window.clearInterval(timer);
-  }, [refreshStatus]);
+  }, [tab, refreshStatus]);
 
   const openBoxInCatalog = useCallback((boxCode: string) => {
     setCatalogBoxFilter(boxCode);
@@ -70,20 +100,6 @@ export default function App() {
             Dobozok
           </button>
         </nav>
-
-        <div className="topbar-right">
-          {status.online && status.camera_open ? (
-            <span className="status-badge ok" title="A kamera készen áll">
-              <Icon name="videocam" size={15} />
-              Kamera kész
-            </span>
-          ) : (
-            <span className="status-badge" title="A kamera jelenleg nem elérhető">
-              <Icon name="videocam_off" size={15} />
-              Nem elérhető
-            </span>
-          )}
-        </div>
       </header>
 
       <ScanWorkspace
@@ -96,9 +112,17 @@ export default function App() {
         <CatalogView
           initialBoxFilter={catalogBoxFilter}
           onClearInitialBoxFilter={() => setCatalogBoxFilter("")}
+          initialNapkinId={initialNapkinId}
+          onClearInitialNapkinId={() => setInitialNapkinId(null)}
         />
       )}
-      {tab === "boxes" && <BoxesView onOpenBox={openBoxInCatalog} />}
+      {tab === "boxes" && (
+        <BoxesView
+          onOpenBox={openBoxInCatalog}
+          initialSummaryBoxCode={initialSummaryBoxCode}
+          onClearInitialSummaryBoxCode={() => setInitialSummaryBoxCode("")}
+        />
+      )}
     </div>
   );
 }

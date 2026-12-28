@@ -91,6 +91,10 @@ export interface DuplicateMatch {
   name: string;
   box_code: string | null;
   size_category: string;
+  width_mm?: number;
+  height_mm?: number;
+  material?: string;
+  quantity?: number;
   thumbnail_path: string;
   cropped_path?: string;
   similarity: number;
@@ -206,6 +210,7 @@ export interface NapkinItem {
   symmetry: string;
   border_code: string;
   rotation_deg: number;
+  quantity: number;
   box_code: string | null;
   status: "in_box" | "removed" | string;
   cropped_path: string;

@@ -113,7 +113,7 @@ export const api = {
     return requestJson<CaptureResult>("/api/scanner/capture", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ padding_mm: 2.0, save_raw: true }),
+      body: JSON.stringify({ padding_mm: 2.0, save_raw: false }),
     });
   },
 
@@ -141,6 +141,20 @@ export const api = {
     });
   },
 
+  rotateCapture(
+    captureId: string,
+    clockwise: boolean,
+  ): Promise<{ capture_id: string; width: number; height: number; cropped_url: string }> {
+    return requestJson<{ capture_id: string; width: number; height: number; cropped_url: string }>(
+      `/api/scanner/captures/${encodeURIComponent(captureId)}/rotate`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clockwise }),
+      },
+    );
+  },
+
   compareCaptureWithNapkin(
     captureId: string,
     napkinId: number,
@@ -162,6 +176,7 @@ export const api = {
     symmetry: string;
     border_code: string;
     rotation_deg: number;
+    quantity?: number;
     box_code: string | null;
     tags: string[];
     auto_tags?: string[];
@@ -281,7 +296,11 @@ export const api = {
     status?: string;
     min_size_cm?: string;
     max_size_cm?: string;
+    min_quantity?: string;
+    max_quantity?: string;
     sort?: string;
+    limit?: number;
+    offset?: number;
   }): Promise<{ items: NapkinItem[]; total: number }> {
     const sp = new URLSearchParams();
     if (filters.q?.trim()) sp.set("q", filters.q.trim());
@@ -295,8 +314,11 @@ export const api = {
     if (filters.status && filters.status !== "all") sp.set("status", filters.status);
     if (filters.min_size_cm?.trim()) sp.set("min_size_cm", filters.min_size_cm.trim());
     if (filters.max_size_cm?.trim()) sp.set("max_size_cm", filters.max_size_cm.trim());
+    if (filters.min_quantity?.trim()) sp.set("min_quantity", filters.min_quantity.trim());
+    if (filters.max_quantity?.trim()) sp.set("max_quantity", filters.max_quantity.trim());
     if (filters.sort) sp.set("sort", filters.sort);
-    sp.set("limit", "200");
+    sp.set("limit", String(filters.limit ?? 24));
+    sp.set("offset", String(filters.offset ?? 0));
     return requestJson<{ items: NapkinItem[]; total: number }>(
       `/api/napkins?${sp.toString()}`,
     );
@@ -318,6 +340,7 @@ export const api = {
       symmetry?: string;
       border_code?: string;
       rotation_deg?: number;
+      quantity?: number;
       box_code?: string | null;
       box_event_note?: string;
       tags?: string[];
@@ -328,21 +351,6 @@ export const api = {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    });
-  },
-
-  recropNapkin(
-    id: number,
-    quadNorm: QuadNorm,
-    rotationDeg: number,
-  ): Promise<NapkinItem> {
-    return requestJson<NapkinItem>(`/api/napkins/${id}/recrop`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        quad_norm: quadNorm,
-        rotation_deg: rotationDeg,
-      }),
     });
   },
 

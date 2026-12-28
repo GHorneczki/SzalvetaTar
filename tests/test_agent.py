@@ -328,6 +328,10 @@ class AgentApiTests(unittest.TestCase):
                     r = client.post("/capture/upload", files={"file": ("napkin1.jpg", f, "image/jpeg")})
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.json()["suggested_size_category"], "18")
+                self.assertIsNone(r.json()["raw_url"])
+                cid_del = r.json()["capture_id"]
+                self.assertEqual(client.delete(f"/captures/{cid_del}").status_code, 200)
+                self.assertEqual(client.get(f"/captures/{cid_del}/cropped").status_code, 404)
 
                 # Empty dark mat upload falls back gracefully to manual 4-corner quad
                 with self.empty_path.open("rb") as f:

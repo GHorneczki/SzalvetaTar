@@ -163,6 +163,7 @@ class ServerApiTests(unittest.TestCase):
                         "symmetry": "4E",
                         "border_code": "VVT",
                         "rotation_deg": cap["rotation_deg"],
+                        "quantity": 3,
                         "box_code": "126",
                         "tags": ["Karácsony", "Csillag", "Fehér", "Ünnepi"],
                         "auto_tags": ["Csillag", "Fehér"],
@@ -173,7 +174,10 @@ class ServerApiTests(unittest.TestCase):
                 saved = commit_resp.json()
                 nid = saved["id"]
                 self.assertEqual(saved["box_code"], "126")
+                self.assertEqual(saved["quantity"], 3)
                 self.assertEqual(saved["status"], "in_box")
+                self.assertIsNone(saved["mat_path"])
+                self.assertIsNone(saved["raw_path"])
                 self.assertEqual(len(saved["box_events"]), 1)
                 tag_sources = {t["display_name"]: t["source"] for t in saved["tags"]}
                 self.assertEqual(tag_sources["Csillag"], "auto")
@@ -232,10 +236,11 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(bulk_cls.status_code, 200)
                 self.assertEqual(bulk_cls.json()["processed"], 1)
 
-                # Serve thumbnail & cropped media
+                # Serve thumbnail & cropped media with immutable caching
                 thumb_resp = client.get(f"/api/media/{saved['thumbnail_path']}")
                 self.assertEqual(thumb_resp.status_code, 200)
                 self.assertEqual(thumb_resp.headers["content-type"], "image/jpeg")
+                self.assertIn("immutable", thumb_resp.headers.get("cache-control", ""))
 
                 # Diacritic-insensitive FTS5 search ("karacsony" matches "Karácsony")
                 search = client.get("/api/napkins", params={"q": "karacsony"})
@@ -268,6 +273,13 @@ class ServerApiTests(unittest.TestCase):
                 border_miss = client.get("/api/napkins", params={"border_code": "NNÆ"})
                 self.assertEqual(border_miss.json()["total"], 0)
 
+                # Quantity filtering & update
+                self.assertEqual(client.get("/api/napkins", params={"min_quantity": 3}).json()["total"], 1)
+                self.assertEqual(client.get("/api/napkins", params={"min_quantity": 5}).json()["total"], 0)
+                qty_upd = client.patch(f"/api/napkins/{nid}", json={"quantity": 4})
+                self.assertEqual(qty_upd.status_code, 200)
+                self.assertEqual(qty_upd.json()["quantity"], 4)
+
                 # Remove napkin from box -> updates status and logs box_event
                 upd = client.patch(
                     f"/api/napkins/{nid}",
@@ -285,16 +297,15 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(upd2.json()["status"], "in_box")
                 self.assertEqual(upd2.json()["box_events"][0]["event_type"], "placed")
 
-                # Re-crop saved napkin from stored mat image
-                recrop = client.post(
-                    f"/api/napkins/{nid}/recrop",
-                    json={
-                        "quad_norm": [[0.15, 0.15], [0.85, 0.15], [0.85, 0.85], [0.15, 0.85]],
-                        "rotation_deg": 90,
-                    },
-                )
-                self.assertEqual(recrop.status_code, 200)
-                self.assertEqual(recrop.json()["rotation_deg"], 90)
+                # Batched pagination check (limit/offset)
+                page0 = client.get("/api/napkins", params={"limit": 1, "offset": 0})
+                self.assertEqual(page0.status_code, 200)
+                self.assertEqual(page0.json()["total"], 1)
+                self.assertEqual(len(page0.json()["items"]), 1)
+                page1 = client.get("/api/napkins", params={"limit": 1, "offset": 1})
+                self.assertEqual(page1.status_code, 200)
+                self.assertEqual(page1.json()["total"], 1)
+                self.assertEqual(len(page1.json()["items"]), 0)
 
                 # Export ZIP
                 exp = client.post("/api/export/zip", json={"ids": [nid]})

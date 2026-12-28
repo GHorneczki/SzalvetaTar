@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import tempfile
+import threading
 from typing import Any
 
 import cv2
@@ -22,13 +25,11 @@ from szalvetatar.config import (
     DEFAULT_FOLD_DIVISOR,
     FRONTEND_DIST_DIR,
 )
-from szalvetatar.models.taxonomy import NapkinShape, classify_size_category
 from szalvetatar.server.schemas import (
     BoxUpsertRequest,
     BulkClassifyRequest,
     CommitScanRequest,
     ExportZipRequest,
-    NapkinRecropRequest,
     NapkinUpdateRequest,
     TagCreateRequest,
 )
@@ -45,8 +46,9 @@ from szalvetatar.storage import (
 from szalvetatar.storage.database import normalize_tag_key
 from szalvetatar.vision import (
     NapkinClassifier,
-    compute_sift_comparison,
-    order_quad_points,
+    PreparedSiftImage,
+    match_prepared_sift,
+    prepare_sift_image,
     structural_similarity_4rot,
 )
 
@@ -80,6 +82,22 @@ def create_server_app(
 
     owns_client = agent_client is None
     client_holder: dict[str, httpx.AsyncClient | None] = {"client": agent_client}
+    sift_cache_lock = threading.Lock()
+    capture_sift_cache: OrderedDict[str, PreparedSiftImage] = OrderedDict()
+
+    def _cache_capture_sift(capture_id: str, prep: PreparedSiftImage) -> None:
+        with sift_cache_lock:
+            capture_sift_cache[capture_id] = prep
+            capture_sift_cache.move_to_end(capture_id)
+            while len(capture_sift_cache) > 8:
+                capture_sift_cache.popitem(last=False)
+
+    def _get_cached_capture_sift(capture_id: str) -> PreparedSiftImage | None:
+        with sift_cache_lock:
+            prep = capture_sift_cache.get(capture_id)
+            if prep is not None:
+                capture_sift_cache.move_to_end(capture_id)
+            return prep
 
     def _get_client() -> httpx.AsyncClient:
         c = client_holder["client"]
@@ -333,12 +351,16 @@ def create_server_app(
             crop_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
             if crop_img is None:
                 return data
-            data["duplicates"] = dedup.find_duplicates(
+            data["duplicates"] = await asyncio.to_thread(
+                dedup.find_duplicates,
                 crop_img,
                 shape=str(data.get("shape", "szögletes")),
                 folded_width_cm=data.get("folded_width_cm"),
                 folded_height_cm=data.get("folded_height_cm"),
             )
+            if data["duplicates"]:
+                prep = await asyncio.to_thread(prepare_sift_image, crop_img)
+                _cache_capture_sift(capture_id, prep)
         except Exception:
             pass
         return data
@@ -358,7 +380,7 @@ def create_server_app(
         file: UploadFile = File(...),
         padding_mm: float = 2.0,
         fold_divisor: float = DEFAULT_FOLD_DIVISOR,
-        save_raw: bool = True,
+        save_raw: bool = False,
     ) -> Any:
         data = await _proxy_upload(
             "/capture/upload",
@@ -378,13 +400,18 @@ def create_server_app(
         raw = await request.body()
         if raw:
             body = json.loads(raw)
-        return await _proxy_json(
+        res = await _proxy_json(
             "POST", f"/captures/{capture_id}/rotate", json_body=body or {}
         )
+        with sift_cache_lock:
+            capture_sift_cache.pop(capture_id, None)
+        return res
 
     @app.post("/api/scanner/captures/{capture_id}/recrop")
     async def scanner_capture_recrop(capture_id: str, request: Request) -> Any:
         body = await request.json()
+        with sift_cache_lock:
+            capture_sift_cache.pop(capture_id, None)
         data = await _proxy_json(
             "POST", f"/captures/{capture_id}/recrop", json_body=body, timeout=30.0
         )
@@ -397,36 +424,54 @@ def create_server_app(
         if existing is None:
             raise HTTPException(status_code=404, detail="A szalvéta nem található.")
 
-        client = _get_client()
-        try:
-            crop_resp = await client.get(f"/captures/{capture_id}/cropped", timeout=20.0)
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=503, detail=f"A kamera ügynök nem elérhető: {exc}"
-            ) from exc
-        _raise_for_agent_error(crop_resp)
+        prep_new = _get_cached_capture_sift(capture_id)
+        if prep_new is None:
+            client = _get_client()
+            try:
+                crop_resp = await client.get(f"/captures/{capture_id}/cropped", timeout=20.0)
+            except httpx.HTTPError as exc:
+                raise HTTPException(
+                    status_code=503, detail=f"A kamera ügynök nem elérhető: {exc}"
+                ) from exc
+            _raise_for_agent_error(crop_resp)
 
-        new_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
-        if new_img is None:
-            raise HTTPException(status_code=400, detail="Az új kép nem olvasható.")
+            def _decode_and_prepare(raw: bytes) -> PreparedSiftImage | None:
+                img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                if img is None:
+                    return None
+                return prepare_sift_image(img)
 
+            prep_new = await asyncio.to_thread(_decode_and_prepare, crop_resp.content)
+            if prep_new is None:
+                raise HTTPException(status_code=400, detail="Az új kép nem olvasható.")
+            _cache_capture_sift(capture_id, prep_new)
+
+        rel_path = existing.get("thumbnail_path") or existing["cropped_path"]
         try:
-            existing_path = media.resolve_path(existing["cropped_path"])
+            existing_path = media.resolve_path(rel_path)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        existing_img = cv2.imread(str(existing_path), cv2.IMREAD_COLOR)
-        if existing_img is None:
-            raise HTTPException(status_code=404, detail="A meglévő szalvétakép nem olvasható.")
 
-        sift_info = compute_sift_comparison(new_img, existing_img)
-        similarity = round(
-            structural_similarity_4rot(
-                new_img,
-                existing_img,
-                shape=str(existing.get("shape", "szögletes")),
-            ),
-            3,
-        )
+        def _compare_worker() -> tuple[dict[str, Any], float] | None:
+            existing_img = cv2.imread(str(existing_path), cv2.IMREAD_COLOR)
+            if existing_img is None:
+                return None
+            prep_existing = prepare_sift_image(existing_img)
+            sift_res = match_prepared_sift(prep_new, prep_existing)
+            sim = round(
+                structural_similarity_4rot(
+                    prep_new.small_bgr,
+                    prep_existing.small_bgr,
+                    shape=str(existing.get("shape", "szögletes")),
+                ),
+                3,
+            )
+            return sift_res, sim
+
+        compared = await asyncio.to_thread(_compare_worker)
+        if compared is None:
+            raise HTTPException(status_code=404, detail="A meglévő szalvétakép nem olvasható.")
+        sift_info, similarity = compared
         return {
             "capture_id": capture_id,
             "napkin_id": napkin_id,
@@ -458,27 +503,13 @@ def create_server_app(
         try:
             crop_resp = await client.get(f"/captures/{body.capture_id}/cropped", timeout=20.0)
             _raise_for_agent_error(crop_resp)
-
-            mat_bytes: bytes | None = None
-            mat_resp = await client.get(f"/captures/{body.capture_id}/mat", timeout=20.0)
-            if mat_resp.is_success:
-                mat_bytes = mat_resp.content
-
-            raw_bytes: bytes | None = None
-            if body.save_raw:
-                raw_resp = await client.get(f"/captures/{body.capture_id}/raw", timeout=20.0)
-                if raw_resp.is_success:
-                    raw_bytes = raw_resp.content
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=503, detail=f"A kamera ügynök nem elérhető: {exc}"
             ) from exc
 
-        paths = media.save_napkin_media(
-            cropped_bytes=crop_resp.content,
-            mat_bytes=mat_bytes,
-            raw_bytes=raw_bytes,
-        )
+        # Post-save recropping is not needed: store only cropped image and thumbnail.
+        paths = media.save_napkin_media(cropped_bytes=crop_resp.content)
         auto_tag_keys = {normalize_tag_key(t) for t in body.auto_tags if t.strip()}
         napkin = repo.create_napkin(
             name=body.name,
@@ -491,13 +522,14 @@ def create_server_app(
             symmetry=body.symmetry,
             border_code=body.border_code,
             rotation_deg=body.rotation_deg,
+            quantity=body.quantity,
             box_code=body.box_code,
             tags=body.tags,
             auto_tags=auto_tag_keys or None,
             cropped_path=str(paths["cropped_path"]),
             thumbnail_path=str(paths["thumbnail_path"]),
-            mat_path=paths["mat_path"],
-            raw_path=paths["raw_path"],
+            mat_path=None,
+            raw_path=None,
             quad_norm=body.quad_norm,
             px_per_mm=body.px_per_mm,
         )
@@ -506,6 +538,14 @@ def create_server_app(
         if crop_img is not None:
             similarity.index_napkin_image(napkin["id"], crop_img, shape=body.shape)
             dedup.index_napkin_image(napkin["id"], crop_img, shape=body.shape)
+
+        # Best-effort temp capture cleanup on Camera Agent (frees RAM/SD on Pi 400).
+        with sift_cache_lock:
+            capture_sift_cache.pop(body.capture_id, None)
+        try:
+            await client.delete(f"/captures/{body.capture_id}", timeout=5.0)
+        except Exception:
+            pass
         return napkin
 
     # ------------------------------------------------------------------
@@ -520,7 +560,11 @@ def create_server_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not full_path.is_file():
             raise HTTPException(status_code=404, detail="A kép nem található.")
-        return FileResponse(full_path, media_type="image/jpeg")
+        return FileResponse(
+            full_path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     # ------------------------------------------------------------------
     # Napkins CRUD & recrop
@@ -539,6 +583,8 @@ def create_server_app(
         status: str | None = None,
         min_size_cm: float | None = None,
         max_size_cm: float | None = None,
+        min_quantity: int | None = None,
+        max_quantity: int | None = None,
         sort: str = "newest",
         limit: int = 100,
         offset: int = 0,
@@ -555,6 +601,8 @@ def create_server_app(
             status=status,
             min_size_cm=min_size_cm,
             max_size_cm=max_size_cm,
+            min_quantity=min_quantity,
+            max_quantity=max_quantity,
             sort=sort,
             limit=limit,
             offset=offset,
@@ -751,98 +799,6 @@ def create_server_app(
 
         return {"classification": enriched, "napkin": result_napkin}
 
-    @app.post("/api/napkins/{napkin_id}/recrop")
-    def api_recrop_napkin(napkin_id: int, body: NapkinRecropRequest) -> dict[str, Any]:
-        existing = repo.get_napkin(napkin_id)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="A szalvéta nem található.")
-        mat_rel = existing.get("mat_path")
-        if not mat_rel:
-            raise HTTPException(
-                status_code=400, detail="Ehhez a szalvétához nincs eltárolt filc kép."
-            )
-        rot = body.rotation_deg % 360
-        if rot not in {0, 90, 180, 270}:
-            raise HTTPException(
-                status_code=400, detail="A forgatás csak 0, 90, 180 vagy 270 fok lehet."
-            )
-
-        mat_path = media.resolve_path(mat_rel)
-        mat_img = cv2.imread(str(mat_path), cv2.IMREAD_COLOR)
-        if mat_img is None:
-            raise HTTPException(status_code=404, detail="A filc kép nem olvasható.")
-
-        mat_h, mat_w = mat_img.shape[:2]
-        clamped_norm = [
-            [float(np.clip(p[0], 0.0, 1.0)), float(np.clip(p[1], 0.0, 1.0))]
-            for p in body.quad_norm
-        ]
-        quad_px = np.array(
-            [[p[0] * mat_w, p[1] * mat_h] for p in clamped_norm],
-            dtype=np.float32,
-        )
-        ordered_px = order_quad_points(quad_px)
-        ordered_norm = [
-            [round(float(p[0] / max(mat_w, 1)), 6), round(float(p[1] / max(mat_h, 1)), 6)]
-            for p in ordered_px
-        ]
-
-        w_top = float(np.linalg.norm(ordered_px[1] - ordered_px[0]))
-        w_bot = float(np.linalg.norm(ordered_px[2] - ordered_px[3]))
-        h_left = float(np.linalg.norm(ordered_px[3] - ordered_px[0]))
-        h_right = float(np.linalg.norm(ordered_px[2] - ordered_px[1]))
-        out_w = max(16, int(round(0.5 * (w_top + w_bot))))
-        out_h = max(16, int(round(0.5 * (h_left + h_right))))
-
-        dst = np.array(
-            [[0.0, 0.0], [out_w - 1.0, 0.0], [out_w - 1.0, out_h - 1.0], [0.0, out_h - 1.0]],
-            dtype=np.float32,
-        )
-        transform = cv2.getPerspectiveTransform(ordered_px, dst)
-        warped = cv2.warpPerspective(
-            mat_img,
-            transform,
-            (out_w, out_h),
-            flags=cv2.INTER_CUBIC,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        if rot == 90:
-            warped = cv2.rotate(warped, cv2.ROTATE_90_CLOCKWISE)
-        elif rot == 180:
-            warped = cv2.rotate(warped, cv2.ROTATE_180)
-        elif rot == 270:
-            warped = cv2.rotate(warped, cv2.ROTATE_90_COUNTERCLOCKWISE)
-
-        media.overwrite_cropped_and_thumbnail(
-            existing["cropped_path"], existing["thumbnail_path"], warped
-        )
-
-        updates: dict[str, Any] = {
-            "quad_norm_json": json.dumps(ordered_norm),
-            "rotation_deg": rot,
-        }
-        px_per_mm = existing.get("px_per_mm")
-        if px_per_mm and float(px_per_mm) > 0:
-            unfolded_w = out_w / float(px_per_mm)
-            unfolded_h = out_h / float(px_per_mm)
-            if rot in {90, 270}:
-                unfolded_w, unfolded_h = unfolded_h, unfolded_w
-            folded_w = unfolded_w / body.fold_divisor
-            folded_h = unfolded_h / body.fold_divisor
-            updates["width_mm"] = round(folded_w, 2)
-            updates["height_mm"] = round(folded_h, 2)
-            try:
-                shape = NapkinShape(str(existing.get("shape", "szögletes")))
-                updates["size_category"] = classify_size_category(folded_w, folded_h, shape).value
-            except ValueError:
-                pass
-
-        updated = repo.update_napkin(napkin_id, **updates)
-        assert updated is not None
-        similarity.index_napkin_image(napkin_id, warped, shape=str(existing.get("shape", "szögletes")))
-        dedup.index_napkin_image(napkin_id, warped, shape=str(existing.get("shape", "szögletes")))
-        return updated
-
     # ------------------------------------------------------------------
     # Tags
     # ------------------------------------------------------------------
@@ -973,6 +929,8 @@ def create_server_app(
         border_code: str | None = None,
         box_code: str | None = None,
         status: str | None = None,
+        min_quantity: int | None = None,
+        max_quantity: int | None = None,
     ) -> Response:
         if ids:
             selected = [n for nid in ids if (n := repo.get_napkin(nid)) is not None]
@@ -987,6 +945,8 @@ def create_server_app(
                 border_code=border_code,
                 box_code=box_code,
                 status=status,
+                min_quantity=min_quantity,
+                max_quantity=max_quantity,
                 limit=500,
             )["items"]
         payload = export_napkins_zip(selected, media)

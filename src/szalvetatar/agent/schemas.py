@@ -60,7 +60,7 @@ class ReferenceResponse(BaseModel):
 class CaptureRequest(BaseModel):
     padding_mm: float = Field(default=2.0, ge=0.0, le=50.0)
     fold_divisor: float = Field(default=DEFAULT_FOLD_DIVISOR, gt=0.0)
-    save_raw: bool = True
+    save_raw: bool = False
 
 
 class TagSuggestionSchema(BaseModel):

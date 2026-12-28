@@ -36,12 +36,13 @@ class CommitScanRequest(BaseModel):
     symmetry: str = ""
     border_code: str = ""
     rotation_deg: int = 0
+    quantity: int = Field(default=1, ge=1)
     box_code: str | None = None
     tags: list[str] = Field(default_factory=list)
     auto_tags: list[str] = Field(default_factory=list)
     quad_norm: list[list[float]] | None = None
     px_per_mm: float | None = None
-    save_raw: bool = True
+    save_raw: bool = False
 
 
 class NapkinUpdateRequest(BaseModel):
@@ -55,16 +56,11 @@ class NapkinUpdateRequest(BaseModel):
     symmetry: str | None = None
     border_code: str | None = None
     rotation_deg: int | None = None
+    quantity: int | None = Field(default=None, ge=1)
     box_code: str | None = None
     box_event_note: str = ""
     tags: list[str] | None = None
     auto_tags: list[str] | None = None
-
-
-class NapkinRecropRequest(BaseModel):
-    quad_norm: list[list[float]] = Field(min_length=4, max_length=4)
-    rotation_deg: int = 0
-    fold_divisor: float = Field(default=DEFAULT_FOLD_DIVISOR, gt=0.0)
 
 
 class ExportZipRequest(BaseModel):

@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS napkins (
     symmetry TEXT DEFAULT '',
     border_code TEXT DEFAULT '',
     rotation_deg INTEGER DEFAULT 0,
+    quantity INTEGER NOT NULL DEFAULT 1,
     box_code TEXT REFERENCES boxes(code) ON UPDATE CASCADE ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'in_box',
     cropped_path TEXT NOT NULL,
@@ -205,6 +206,13 @@ class Database:
     def initialize(self, seed_tags: bool = True) -> None:
         with self.connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+            cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(napkins)").fetchall()
+            }
+            if "quantity" not in cols:
+                conn.execute(
+                    "ALTER TABLE napkins ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1"
+                )
             if seed_tags:
                 conn.executemany(
                     "INSERT OR IGNORE INTO tags (name, display_name) VALUES (?, ?)",
