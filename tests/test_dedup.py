@@ -14,7 +14,12 @@ import cv2
 import numpy as np
 
 from szalvetatar.storage import CatalogDedupIndex, CatalogRepository, Database, MediaStore
-from szalvetatar.vision import compute_rotation_hashes, min_hamming_distances_u64, structural_similarity_4rot
+from szalvetatar.vision import (
+    compute_rotation_hashes,
+    compute_sift_comparison,
+    min_hamming_distances_u64,
+    structural_similarity_4rot,
+)
 
 DATA_DIR = REPO_ROOT / "tests" / "data"
 
@@ -113,6 +118,16 @@ class DedupTests(unittest.TestCase):
 
             diff_matches = dedup.find_duplicates(self.napkin2, shape="figurás")
             self.assertEqual(diff_matches, [])
+
+    def test_sift_comparison_rotated_napkin(self) -> None:
+        rot90 = cv2.rotate(self.napkin1, cv2.ROTATE_90_CLOCKWISE)
+        result = compute_sift_comparison(self.napkin1, rot90)
+        self.assertGreaterEqual(result["inlier_count"], 10)
+        self.assertGreater(len(result["matches"]), 0)
+        for m in result["matches"]:
+            for coord in ("x1", "y1", "x2", "y2"):
+                self.assertGreaterEqual(m[coord], 0.0)
+                self.assertLessEqual(m[coord], 1.0)
 
 
 if __name__ == "__main__":

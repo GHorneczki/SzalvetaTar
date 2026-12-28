@@ -306,6 +306,56 @@ class CatalogRepository:
             ).fetchone()
             return _row_to_box(row) if row else None
 
+    def get_box_summary(self, code: str) -> dict[str, Any] | None:
+        cleaned = code.strip()
+        if cleaned.isdigit() and len(cleaned) < 3:
+            cleaned = cleaned.zfill(3)
+        box = self.get_box(cleaned)
+        if box is None:
+            return None
+
+        with self.db.connect() as conn:
+            tag_rows = conn.execute(
+                """
+                SELECT t.display_name AS name, COUNT(DISTINCT nt.napkin_id) AS count
+                FROM napkins n
+                JOIN napkin_tags nt ON nt.napkin_id = n.id
+                JOIN tags t ON t.id = nt.tag_id
+                WHERE n.box_code = ? AND n.status = 'in_box'
+                GROUP BY t.id
+                ORDER BY count DESC, t.display_name COLLATE NOCASE ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+            untagged_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM napkins n
+                WHERE n.box_code = ? AND n.status = 'in_box'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM napkin_tags nt WHERE nt.napkin_id = n.id
+                  )
+                """,
+                (cleaned,),
+            ).fetchone()
+
+        theme_counts: list[dict[str, Any]] = [
+            {"name": str(r["name"]), "count": int(r["count"])} for r in tag_rows
+        ]
+        seen_keys = {normalize_tag_key(item["name"]) for item in theme_counts}
+        for tok in _split_display_tokens(box.get("themes")):
+            k = normalize_tag_key(tok)
+            if k and k not in seen_keys:
+                seen_keys.add(k)
+                theme_counts.append({"name": tok, "count": 0})
+
+        return {
+            "box": box,
+            "napkin_count": int(box.get("scanned_count", 0)),
+            "theme_counts": theme_counts,
+            "untagged_count": int(untagged_row["cnt"]) if untagged_row else 0,
+        }
+
     def list_boxes(
         self,
         q: str | None = None,

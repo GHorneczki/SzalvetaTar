@@ -43,7 +43,12 @@ from szalvetatar.storage import (
     import_boxes_from_excel,
 )
 from szalvetatar.storage.database import normalize_tag_key
-from szalvetatar.vision import NapkinClassifier, order_quad_points
+from szalvetatar.vision import (
+    NapkinClassifier,
+    compute_sift_comparison,
+    order_quad_points,
+    structural_similarity_4rot,
+)
 
 
 def _delete_file_safe(path: Path) -> None:
@@ -385,6 +390,49 @@ def create_server_app(
         )
         data = _enrich_capture_payload(data)
         return await _attach_duplicates_from_agent(data)
+
+    @app.get("/api/scanner/captures/{capture_id}/compare/{napkin_id}")
+    async def scanner_capture_compare(capture_id: str, napkin_id: int) -> dict[str, Any]:
+        existing = repo.get_napkin(napkin_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="A szalvéta nem található.")
+
+        client = _get_client()
+        try:
+            crop_resp = await client.get(f"/captures/{capture_id}/cropped", timeout=20.0)
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=503, detail=f"A kamera ügynök nem elérhető: {exc}"
+            ) from exc
+        _raise_for_agent_error(crop_resp)
+
+        new_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
+        if new_img is None:
+            raise HTTPException(status_code=400, detail="Az új kép nem olvasható.")
+
+        try:
+            existing_path = media.resolve_path(existing["cropped_path"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        existing_img = cv2.imread(str(existing_path), cv2.IMREAD_COLOR)
+        if existing_img is None:
+            raise HTTPException(status_code=404, detail="A meglévő szalvétakép nem olvasható.")
+
+        sift_info = compute_sift_comparison(new_img, existing_img)
+        similarity = round(
+            structural_similarity_4rot(
+                new_img,
+                existing_img,
+                shape=str(existing.get("shape", "szögletes")),
+            ),
+            3,
+        )
+        return {
+            "capture_id": capture_id,
+            "napkin_id": napkin_id,
+            "similarity": similarity,
+            **sift_info,
+        }
 
     @app.get("/api/scanner/captures/{capture_id}/{variant}")
     async def scanner_capture_image(capture_id: str, variant: str) -> Response:
@@ -881,6 +929,13 @@ def create_server_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/boxes/{code}/summary")
+    def api_box_summary(code: str) -> dict[str, Any]:
+        summary = repo.get_box_summary(code)
+        if summary is None:
+            raise HTTPException(status_code=404, detail="A doboz nem található.")
+        return summary
+
     @app.put("/api/boxes/{code}")
     def api_update_box(code: str, body: BoxUpsertRequest) -> dict[str, Any]:
         data = body.model_dump(exclude_unset=True)
@@ -914,6 +969,8 @@ def create_server_app(
         tag_mode: str = "and",
         size_category: str | None = None,
         material: str | None = None,
+        symmetry: str | None = None,
+        border_code: str | None = None,
         box_code: str | None = None,
         status: str | None = None,
     ) -> Response:
@@ -926,6 +983,8 @@ def create_server_app(
                 tag_mode=tag_mode,
                 size_category=size_category,
                 material=material,
+                symmetry=symmetry,
+                border_code=border_code,
                 box_code=box_code,
                 status=status,
                 limit=500,

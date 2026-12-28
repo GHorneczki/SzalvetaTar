@@ -29,7 +29,9 @@ export type IconName =
   | "delete"
   | "arrow_back"
   | "straighten"
-  | "layers";
+  | "layers"
+  | "compare"
+  | "info";
 
 // Standard Material Symbols Outlined 24x24 SVG paths (offline-safe, zero CDN dependency)
 const ICON_PATHS: Record<IconName, string> = {
@@ -85,6 +87,10 @@ const ICON_PATHS: Record<IconName, string> = {
     "M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z",
   layers:
     "M11.99 18.54l-7.37-5.73L3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z",
+  compare:
+    "M10 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h5v2h2V1h-2v2zm0 15H5l5-6v6zm9-15h-5v2h5v13l-5-6v9h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z",
+  info:
+    "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z",
 };
 
 interface IconProps {

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import cv2
 import numpy as np
 
@@ -161,3 +163,103 @@ def structural_similarity_4rot(
             best = raw_sim
 
     return float(np.clip(best, 0.0, 1.0))
+
+
+def _fit_resize(img_bgr: np.ndarray, max_dim: int) -> tuple[np.ndarray, float, float]:
+    """Resize image preserving aspect ratio inside max_dim x max_dim; return (resized, ox, oy)."""
+    h, w = img_bgr.shape[:2]
+    scale = min(max_dim / float(max(w, 1)), max_dim / float(max(h, 1)))
+    nw = max(16, int(round(w * scale)))
+    nh = max(16, int(round(h * scale)))
+    resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+    ox = (max_dim - nw) * 0.5
+    oy = (max_dim - nh) * 0.5
+    return resized, ox, oy
+
+
+def compute_sift_comparison(
+    img_a_bgr: np.ndarray,
+    img_b_bgr: np.ndarray,
+    max_dim: int = 400,
+    max_matches: int = 28,
+) -> dict[str, Any]:
+    """Compute rotation-invariant SIFT keypoint matches normalized inside max_dim x max_dim."""
+    im1, ox1, oy1 = _fit_resize(img_a_bgr, max_dim)
+    im2, ox2, oy2 = _fit_resize(img_b_bgr, max_dim)
+    g1 = cv2.cvtColor(im1, cv2.COLOR_BGR2GRAY)
+    g2 = cv2.cvtColor(im2, cv2.COLOR_BGR2GRAY)
+
+    sift = cv2.SIFT_create(nfeatures=450)
+    kp1, d1 = sift.detectAndCompute(g1, None)
+    kp2, d2 = sift.detectAndCompute(g2, None)
+
+    if d1 is None or d2 is None or len(kp1) < 2 or len(kp2) < 2:
+        return {
+            "matches": [],
+            "inlier_count": 0,
+            "good_match_count": 0,
+            "keypoints_new": len(kp1) if kp1 is not None else 0,
+            "keypoints_existing": len(kp2) if kp2 is not None else 0,
+        }
+
+    bf = cv2.BFMatcher(cv2.NORM_L2)
+    knn = bf.knnMatch(d1, d2, k=2)
+    good: list[cv2.DMatch] = []
+    for pair in knn:
+        if len(pair) == 2 and pair[0].distance < 0.76 * pair[1].distance:
+            good.append(pair[0])
+
+    inliers: list[cv2.DMatch] = []
+    if len(good) >= 4:
+        pts1 = np.float32([kp1[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
+        pts2 = np.float32([kp2[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
+        _H, mask = cv2.findHomography(pts1, pts2, cv2.RANSAC, 6.0)
+        if mask is not None:
+            inliers = [m for m, flag in zip(good, mask.ravel().tolist()) if flag]
+
+    pool = sorted(inliers if len(inliers) >= 4 else good, key=lambda m: m.distance)
+
+    selected: list[cv2.DMatch] = []
+    selected_pts: list[tuple[float, float]] = []
+    min_dist_sq = 16.0 * 16.0
+    for m in pool:
+        if len(selected) >= max_matches:
+            break
+        px, py = kp1[m.queryIdx].pt
+        if all((px - sx) ** 2 + (py - sy) ** 2 >= min_dist_sq for sx, sy in selected_pts):
+            selected.append(m)
+            selected_pts.append((px, py))
+
+    target_min = min(10, len(pool))
+    if len(selected) < target_min:
+        seen = {(m.queryIdx, m.trainIdx) for m in selected}
+        for m in pool:
+            if len(selected) >= target_min:
+                break
+            key = (m.queryIdx, m.trainIdx)
+            if key not in seen:
+                selected.append(m)
+                seen.add(key)
+
+    out_matches: list[dict[str, float]] = []
+    inv = 1.0 / float(max(max_dim, 1))
+    for m in selected:
+        p1 = kp1[m.queryIdx].pt
+        p2 = kp2[m.trainIdx].pt
+        out_matches.append(
+            {
+                "x1": round(float(np.clip((ox1 + p1[0]) * inv, 0.0, 1.0)), 4),
+                "y1": round(float(np.clip((oy1 + p1[1]) * inv, 0.0, 1.0)), 4),
+                "x2": round(float(np.clip((ox2 + p2[0]) * inv, 0.0, 1.0)), 4),
+                "y2": round(float(np.clip((oy2 + p2[1]) * inv, 0.0, 1.0)), 4),
+                "score": round(float(np.exp(-m.distance / 220.0)), 3),
+            }
+        )
+
+    return {
+        "matches": out_matches,
+        "inlier_count": len(inliers),
+        "good_match_count": len(good),
+        "keypoints_new": len(kp1),
+        "keypoints_existing": len(kp2),
+    }

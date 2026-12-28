@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import { MATERIALS, SIZE_CATEGORIES } from "../types";
+import { BORDER_CODES, MATERIALS, SIZE_CATEGORIES, SYMMETRY_PATTERNS } from "../types";
 import type { NapkinItem } from "../types";
 import Icon from "./Icon";
 import NapkinDetailModal from "./NapkinDetailModal";
@@ -23,6 +23,8 @@ export default function CatalogView({
   const [q, setQ] = useState("");
   const [sizeCategory, setSizeCategory] = useState("");
   const [material, setMaterial] = useState("");
+  const [symmetry, setSymmetry] = useState("");
+  const [borderCode, setBorderCode] = useState("");
   const [status, setStatus] = useState("all");
   const [boxCode, setBoxCode] = useState(initialBoxFilter);
   const [tags, setTags] = useState<string[]>([]);
@@ -51,6 +53,8 @@ export default function CatalogView({
         tag_mode: tagMode,
         size_category: sizeCategory,
         material,
+        symmetry,
+        border_code: borderCode,
         box_code: boxCode,
         status,
         min_size_cm: minSize,
@@ -62,7 +66,7 @@ export default function CatalogView({
     } finally {
       setLoading(false);
     }
-  }, [q, tags, tagMode, sizeCategory, material, boxCode, status, minSize, maxSize, sort]);
+  }, [q, tags, tagMode, sizeCategory, material, symmetry, borderCode, boxCode, status, minSize, maxSize, sort]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 150);
@@ -88,6 +92,8 @@ export default function CatalogView({
       sp.set("tag_mode", tagMode);
       if (sizeCategory) sp.set("size_category", sizeCategory);
       if (material) sp.set("material", material);
+      if (symmetry) sp.set("symmetry", symmetry);
+      if (borderCode) sp.set("border_code", borderCode);
       if (boxCode.trim()) sp.set("box_code", boxCode.trim());
       if (status !== "all") sp.set("status", status);
     }
@@ -99,6 +105,8 @@ export default function CatalogView({
     setBoxCode("");
     setSizeCategory("");
     setMaterial("");
+    setSymmetry("");
+    setBorderCode("");
     setStatus("all");
     setTags([]);
     setMinSize("");
@@ -107,7 +115,16 @@ export default function CatalogView({
   };
 
   const hasActiveFilters = Boolean(
-    q.trim() || boxCode.trim() || sizeCategory || material || status !== "all" || tags.length > 0 || minSize || maxSize,
+    q.trim() ||
+      boxCode.trim() ||
+      sizeCategory ||
+      material ||
+      symmetry ||
+      borderCode ||
+      status !== "all" ||
+      tags.length > 0 ||
+      minSize ||
+      maxSize,
   );
 
   return (
@@ -145,11 +162,21 @@ export default function CatalogView({
         )}
         <div style={{ flex: 1 }} />
         <span className="muted tabular" style={{ fontSize: 13 }}>{total} db</span>
-        <button type="button" className="btn btn-sm" onClick={handleExportZip}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          title="Szűrt vagy kijelölt szalvéták letöltése (képek + CSV/JSON)"
+          onClick={handleExportZip}
+        >
           <Icon name="download" size={16} />
           {selectedIds.size > 0 ? `ZIP (${selectedIds.size})` : "ZIP letöltés"}
         </button>
-        <a className="btn btn-sm" href="/api/export/backup" style={{ textDecoration: "none" }}>
+        <a
+          className="btn btn-sm"
+          href="/api/export/backup"
+          title="Teljes biztonsági mentés letöltése (SQLite adatbázis + összes kép)"
+          style={{ textDecoration: "none" }}
+        >
           <Icon name="backup" size={16} />
           Mentés
         </a>
@@ -198,6 +225,52 @@ export default function CatalogView({
                   onClick={() => setSizeCategory(sizeCategory === cat ? "" : cat)}
                 >
                   {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Mátrix</span>
+            <div className="chip-group">
+              <button
+                type="button"
+                className={`chip${symmetry === "" ? " active" : ""}`}
+                onClick={() => setSymmetry("")}
+              >
+                Mind
+              </button>
+              {SYMMETRY_PATTERNS.map((pat) => (
+                <button
+                  key={pat}
+                  type="button"
+                  className={`chip${symmetry === pat ? " active" : ""}`}
+                  onClick={() => setSymmetry(symmetry === pat ? "" : pat)}
+                >
+                  {pat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Szél / sarok</span>
+            <div className="chip-group">
+              <button
+                type="button"
+                className={`chip${borderCode === "" ? " active" : ""}`}
+                onClick={() => setBorderCode("")}
+              >
+                Mind
+              </button>
+              {BORDER_CODES.map((bc) => (
+                <button
+                  key={bc}
+                  type="button"
+                  className={`chip${borderCode === bc ? " active" : ""}`}
+                  onClick={() => setBorderCode(borderCode === bc ? "" : bc)}
+                >
+                  {bc}
                 </button>
               ))}
             </div>

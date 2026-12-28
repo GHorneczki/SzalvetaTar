@@ -92,9 +92,29 @@ export interface DuplicateMatch {
   box_code: string | null;
   size_category: string;
   thumbnail_path: string;
+  cropped_path?: string;
   similarity: number;
   phash_distance: number;
   chash_distance: number;
+}
+
+export interface SiftKeypointMatch {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  score: number;
+}
+
+export interface SiftComparisonResult {
+  capture_id: string;
+  napkin_id: number;
+  similarity: number;
+  matches: SiftKeypointMatch[];
+  inlier_count: number;
+  good_match_count: number;
+  keypoints_new: number;
+  keypoints_existing: number;
 }
 
 export interface CaptureResult {
@@ -150,6 +170,18 @@ export interface BoxItem {
   notes: string;
   score?: number;
   match_reasons?: string[];
+}
+
+export interface BoxThemeCount {
+  name: string;
+  count: number;
+}
+
+export interface BoxSummary {
+  box: BoxItem;
+  napkin_count: number;
+  theme_counts: BoxThemeCount[];
+  untagged_count: number;
 }
 
 export interface BoxEvent {

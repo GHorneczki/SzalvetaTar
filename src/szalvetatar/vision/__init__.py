@@ -13,6 +13,7 @@ from szalvetatar.vision.classifier import (
 )
 from szalvetatar.vision.dedup import (
     compute_rotation_hashes,
+    compute_sift_comparison,
     min_hamming_distances_u64,
     structural_similarity_4rot,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "calibrate_camera_intrinsics",
     "calibrate_session",
     "compute_rotation_hashes",
+    "compute_sift_comparison",
     "crop_and_deskew_napkin",
     "detect_black_mat_roi",
     "detect_charuco",

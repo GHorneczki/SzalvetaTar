@@ -9,6 +9,7 @@ import {
 } from "../types";
 import type { BoxItem } from "../types";
 import BoxModal from "./BoxModal";
+import BoxSummaryModal from "./BoxSummaryModal";
 import Icon from "./Icon";
 import { BoxTableSkeleton } from "./Skeleton";
 import TagSelector from "./TagSelector";
@@ -35,6 +36,7 @@ export default function BoxesView({ onOpenBox }: BoxesViewProps) {
     mode: "create" | "edit";
     box?: BoxItem;
   } | null>(null);
+  const [summaryBoxCode, setSummaryBoxCode] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -267,7 +269,11 @@ export default function BoxesView({ onOpenBox }: BoxesViewProps) {
                 </tr>
               ) : (
                 boxes.map((b) => (
-                  <tr key={b.code}>
+                  <tr
+                    key={b.code}
+                    className="box-row-clickable"
+                    onClick={() => setSummaryBoxCode(b.code)}
+                  >
                     <td className="tabular" style={{ fontWeight: 600 }}>
                       #{b.code}
                     </td>
@@ -288,9 +294,12 @@ export default function BoxesView({ onOpenBox }: BoxesViewProps) {
                       <button
                         type="button"
                         className="icon-btn"
-                        title="Doboz megnyitása a katalógusban"
-                        aria-label={`#${b.code} megnyitása`}
-                        onClick={() => onOpenBox(b.code)}
+                        title="Doboz összegzése"
+                        aria-label={`#${b.code} összegzése`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSummaryBoxCode(b.code);
+                        }}
                       >
                         <Icon name="open_in_new" size={18} />
                       </button>
@@ -299,7 +308,10 @@ export default function BoxesView({ onOpenBox }: BoxesViewProps) {
                         className="icon-btn"
                         title="Doboz szerkesztése"
                         aria-label={`#${b.code} szerkesztése`}
-                        onClick={() => setModalState({ mode: "edit", box: b })}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setModalState({ mode: "edit", box: b });
+                        }}
                       >
                         <Icon name="edit" size={18} />
                       </button>
@@ -310,6 +322,21 @@ export default function BoxesView({ onOpenBox }: BoxesViewProps) {
             </tbody>
           </table>
         </div>
+      )}
+
+      {summaryBoxCode && (
+        <BoxSummaryModal
+          boxCode={summaryBoxCode}
+          onClose={() => setSummaryBoxCode(null)}
+          onEdit={(box) => {
+            setSummaryBoxCode(null);
+            setModalState({ mode: "edit", box });
+          }}
+          onOpenInCatalog={(code) => {
+            setSummaryBoxCode(null);
+            onOpenBox(code);
+          }}
+        />
       )}
 
       {modalState && (

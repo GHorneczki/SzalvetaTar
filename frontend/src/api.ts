@@ -1,5 +1,6 @@
 import type {
   BoxItem,
+  BoxSummary,
   BulkClassifyResult,
   CalibrationResult,
   CaptureResult,
@@ -9,6 +10,7 @@ import type {
   QuadNorm,
   ReferenceResult,
   ScannerStatus,
+  SiftComparisonResult,
   TagItem,
   TagListResponse,
 } from "./types";
@@ -139,6 +141,15 @@ export const api = {
     });
   },
 
+  compareCaptureWithNapkin(
+    captureId: string,
+    napkinId: number,
+  ): Promise<SiftComparisonResult> {
+    return requestJson<SiftComparisonResult>(
+      `/api/scanner/captures/${encodeURIComponent(captureId)}/compare/${napkinId}`,
+    );
+  },
+
   commitScan(payload: {
     capture_id: string;
     name: string;
@@ -216,6 +227,10 @@ export const api = {
     return requestJson<{ items: BoxItem[]; last_used_box_code?: string | null }>(
       `/api/boxes?${sp.toString()}`,
     );
+  },
+
+  getBoxSummary(code: string): Promise<BoxSummary> {
+    return requestJson<BoxSummary>(`/api/boxes/${encodeURIComponent(code)}/summary`);
   },
 
   createBox(box: Partial<BoxItem> & { code: string }): Promise<BoxItem> {

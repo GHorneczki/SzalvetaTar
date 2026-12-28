@@ -202,6 +202,24 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(dup_ep.status_code, 200)
                 self.assertEqual(dup_ep.json()["duplicates"][0]["napkin_id"], nid)
 
+                # Side-by-side SIFT comparison endpoint
+                cmp_resp = client.get(f"/api/scanner/captures/{cap_knn_json['capture_id']}/compare/{nid}")
+                self.assertEqual(cmp_resp.status_code, 200)
+                cmp_data = cmp_resp.json()
+                self.assertGreaterEqual(cmp_data["similarity"], 0.90)
+                self.assertGreater(len(cmp_data["matches"]), 0)
+
+                # Box summary endpoint (exact theme counts + 404 for unknown box)
+                sum_resp = client.get("/api/boxes/126/summary")
+                self.assertEqual(sum_resp.status_code, 200)
+                sum_data = sum_resp.json()
+                self.assertEqual(sum_data["box"]["code"], "126")
+                self.assertEqual(sum_data["napkin_count"], 1)
+                tc_map = {t["name"]: t["count"] for t in sum_data["theme_counts"]}
+                self.assertEqual(tc_map.get("Karácsony"), 1)
+                self.assertEqual(tc_map.get("Csillag"), 1)
+                self.assertEqual(client.get("/api/boxes/999/summary").status_code, 404)
+
                 # Phase 7: single & bulk classify endpoints
                 single_cls = client.post(f"/api/napkins/{nid}/classify?apply=false")
                 self.assertEqual(single_cls.status_code, 200)
@@ -241,6 +259,14 @@ class ServerApiTests(unittest.TestCase):
                     params=[("tags", "Karácsony"), ("tags", "Halloween"), ("tag_mode", "or")],
                 )
                 self.assertEqual(or_ok.json()["total"], 1)
+
+                # Matrix & border code filtering
+                mat_ok = client.get("/api/napkins", params={"symmetry": "4E", "border_code": "VVT"})
+                self.assertEqual(mat_ok.json()["total"], 1)
+                mat_miss = client.get("/api/napkins", params={"symmetry": "3+1"})
+                self.assertEqual(mat_miss.json()["total"], 0)
+                border_miss = client.get("/api/napkins", params={"border_code": "NNÆ"})
+                self.assertEqual(border_miss.json()["total"], 0)
 
                 # Remove napkin from box -> updates status and logs box_event
                 upd = client.patch(

@@ -135,7 +135,7 @@ class CatalogDedupIndex:
         folded_height_cm: float | None = None,
         exclude_napkin_id: int | None = None,
         threshold: float | None = None,
-        max_results: int = 5,
+        max_results: int = 8,
     ) -> list[dict[str, Any]]:
         min_sim = self.default_threshold if threshold is None else float(threshold)
         p_hashes, c_hashes = compute_rotation_hashes(image_bgr, shape=shape)
@@ -201,6 +201,7 @@ class CatalogDedupIndex:
                         "box_code": m.get("box_code"),
                         "size_category": str(m.get("size_category") or ""),
                         "thumbnail_path": str(m.get("thumbnail_path") or ""),
+                        "cropped_path": str(m.get("cropped_path") or ""),
                         "similarity": round(float(sim), 3),
                         "phash_distance": pd,
                         "chash_distance": cd,

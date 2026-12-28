@@ -9,6 +9,7 @@ import {
 } from "../types";
 import type { NapkinItem, QuadNorm, TagSuggestion } from "../types";
 import BoxSelector from "./BoxSelector";
+import ConfirmModal from "./ConfirmModal";
 import Icon from "./Icon";
 import MatCropCanvas from "./MatCropCanvas";
 import { DetailFormSkeleton } from "./Skeleton";
@@ -58,6 +59,7 @@ export default function NapkinDetailModal({
   const [boxEventNote, setBoxEventNote] = useState("");
   const [quad, setQuad] = useState<QuadNorm | null>(null);
   const [rotationDeg, setRotationDeg] = useState(0);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const isShaped = sizeCategory === "figurás";
   const borderCode = isShaped ? "" : borderCodeFromFlags(hasEdge, hasCorner, hasCenter);
@@ -180,14 +182,15 @@ export default function NapkinDetailModal({
 
   const handleDelete = async () => {
     if (!item) return;
-    if (!window.confirm("Biztosan törlöd ezt a szalvétát?")) return;
     setBusy(true);
     try {
       await api.deleteNapkin(item.id);
+      setConfirmDeleteOpen(false);
       onDeleted(item.id);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Törlési hiba.");
+      setConfirmDeleteOpen(false);
       setBusy(false);
     }
   };
@@ -501,8 +504,8 @@ export default function NapkinDetailModal({
             <button
               type="button"
               className="btn btn-danger"
-              disabled={busy}
-              onClick={() => void handleDelete()}
+              disabled={busy || !item}
+              onClick={() => setConfirmDeleteOpen(true)}
             >
               <Icon name="delete" size={16} />
               Törlés
@@ -520,6 +523,19 @@ export default function NapkinDetailModal({
           </div>
         </aside>
       </div>
+
+      {confirmDeleteOpen && item && (
+        <ConfirmModal
+          title="Szalvéta törlése"
+          message="Biztosan véglegesen törölni szeretnéd ezt a szalvétát? A művelet nem vonható vissza."
+          previewImageUrl={`/api/media/${item.thumbnail_path}`}
+          previewCaption={item.name || `Szalvéta #${item.id}`}
+          confirmLabel="Végleges törlés"
+          busy={busy}
+          onCancel={() => setConfirmDeleteOpen(false)}
+          onConfirm={() => void handleDelete()}
+        />
+      )}
     </div>
   );
 }

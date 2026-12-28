@@ -15,6 +15,7 @@ import type {
   TagSuggestion,
 } from "../types";
 import BoxSelector from "./BoxSelector";
+import DuplicateCompareModal from "./DuplicateCompareModal";
 import Icon from "./Icon";
 import MatCropCanvas from "./MatCropCanvas";
 import MjpegStream, { STREAM_CLIENT_ID } from "./MjpegStream";
@@ -82,6 +83,7 @@ export default function ScanWorkspace({
   const [previewMode, setPreviewMode] = useState<"mat" | "cropped">("cropped");
   const [imgCacheBust, setImgCacheBust] = useState(0);
   const [dismissedDupAlert, setDismissedDupAlert] = useState(false);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
 
   // Recalibration gentle prompt snooze baseline (60 min / 50 scans)
   const [snoozedAtAge, setSnoozedAtAge] = useState(0);
@@ -198,6 +200,7 @@ export default function ScanWorkspace({
       // Default to last used box (never a random suggestion)
       setBoxCode(lastUsedBoxCode ?? readStoredLastBox());
       setDismissedDupAlert(false);
+      setCompareModalOpen((res.duplicates?.length ?? 0) > 0);
       // Open directly on the cut-out image after capture
       setPreviewMode("cropped");
       setImgCacheBust(Date.now());
@@ -301,6 +304,9 @@ export default function ScanWorkspace({
           setSuggestedTags(res.classification.suggested_tags);
         }
         setDismissedDupAlert(false);
+        if ((res.duplicates?.length ?? 0) > 0) {
+          setCompareModalOpen(true);
+        }
         setImgCacheBust(Date.now());
       } catch (err) {
         setError(err instanceof Error ? err.message : "Nem sikerült újravágni a képet.");
@@ -341,6 +347,7 @@ export default function ScanWorkspace({
   };
 
   const handleDiscardCapture = () => {
+    setCompareModalOpen(false);
     setCapture(null);
     setError("");
     setStreamKey((k) => k + 1);
@@ -774,6 +781,14 @@ export default function ScanWorkspace({
                   <div className="dup-actions">
                     <button
                       type="button"
+                      className="btn btn-sm btn-tonal"
+                      onClick={() => setCompareModalOpen(true)}
+                    >
+                      <Icon name="compare" size={15} />
+                      Összehasonlítás
+                    </button>
+                    <button
+                      type="button"
                       className="btn btn-sm"
                       onClick={() => setDismissedDupAlert(true)}
                     >
@@ -1029,6 +1044,16 @@ export default function ScanWorkspace({
           </div>
         )}
       </aside>
+
+      {compareModalOpen && capture && duplicates.length > 0 && (
+        <DuplicateCompareModal
+          capture={capture}
+          imgCacheBust={imgCacheBust}
+          duplicates={duplicates}
+          onKeep={() => setCompareModalOpen(false)}
+          onDiscard={handleDiscardCapture}
+        />
+      )}
     </main>
   );
 }
