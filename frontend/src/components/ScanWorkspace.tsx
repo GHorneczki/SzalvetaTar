@@ -135,6 +135,7 @@ export default function ScanWorkspace({
     new Set(),
   );
   const [boxCode, setBoxCode] = useState<string | null>(null);
+  const [boxAutoPrefilled, setBoxAutoPrefilled] = useState(false);
   const [lastUsedBoxCode, setLastUsedBoxCode] = useState<string | null>(() =>
     readStoredLastBox(),
   );
@@ -259,8 +260,10 @@ export default function ScanWorkspace({
         .map((s) => s.name);
       setTags(prefill);
       setAutoSelectedTagKeys(new Set(prefill.map(foldHu)));
-      // Default to last used box (never a random suggestion)
-      setBoxCode(lastUsedBoxCode ?? readStoredLastBox());
+      // Default to last used box (auto-cleared if incompatible with this napkin)
+      const prefillBox = lastUsedBoxCode ?? readStoredLastBox();
+      setBoxCode(prefillBox);
+      setBoxAutoPrefilled(Boolean(prefillBox));
       setDismissedDupAlert(false);
       setCompareModalOpen((res.duplicates?.length ?? 0) > 0);
       // Preserve the user's preferred post-capture view across scans
@@ -1183,10 +1186,28 @@ export default function ScanWorkspace({
                 <span className="field-label">Doboz</span>
                 <BoxSelector
                   value={boxCode}
-                  onChange={setBoxCode}
+                  onChange={(next) => {
+                    setBoxCode(next);
+                    setBoxAutoPrefilled(false);
+                  }}
                   lastUsedBoxCode={lastUsedBoxCode}
                   defaultSizeCategory={sizeCategory}
                   defaultMaterial={material}
+                  napkinAttrs={{
+                    size_category: sizeCategory,
+                    material,
+                    symmetry: isShaped ? "" : symmetry,
+                    border_code: borderCode,
+                    tags,
+                  }}
+                  onIncompatibleAutoClear={
+                    boxAutoPrefilled
+                      ? () => {
+                          setBoxCode(null);
+                          setBoxAutoPrefilled(false);
+                        }
+                      : undefined
+                  }
                 />
               </div>
 

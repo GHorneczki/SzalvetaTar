@@ -19,6 +19,9 @@ class BoxUpsertRequest(BaseModel):
     symmetry: str | None = None
     border_codes: str | None = None
     themes: str | None = None
+    lock_symmetry: bool | None = None
+    lock_border: bool | None = None
+    lock_themes: bool | None = None
     legacy_count: int | None = None
     is_empty: bool | None = None
     notes: str | None = None

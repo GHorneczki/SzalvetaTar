@@ -427,6 +427,13 @@ export default function NapkinDetailModal({
                     onChange={setBoxCode}
                     defaultSizeCategory={sizeCategory}
                     defaultMaterial={material}
+                    napkinAttrs={{
+                      size_category: sizeCategory,
+                      material,
+                      symmetry: isShaped ? "" : symmetry,
+                      border_code: borderCode,
+                      tags,
+                    }}
                   />
                   <input
                     className="input"

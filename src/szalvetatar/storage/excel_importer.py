@@ -12,7 +12,7 @@ from szalvetatar.storage.repository import CatalogRepository
 
 _BOX_CODE_RE = re.compile(r"^(\d{1,3})\*?$")
 _SIZE_MAT_RE = re.compile(r"^(\d{2}|KH|H|K)([RNT])$", re.IGNORECASE)
-_BORDER_TOKEN_RE = re.compile(r"^(VV|VN|NV|NN)[TÆS]$", re.IGNORECASE)
+_BORDER_TOKEN_RE = re.compile(r"^(VV|VN|NV|NN)[T∅ÆS]$", re.IGNORECASE)
 
 
 def _cell_str(value: Any) -> str:
@@ -186,7 +186,7 @@ def _parse_contents_sheet(ws: Worksheet, repo: CatalogRepository) -> tuple[int, 
             if sym_raw and sym_raw not in entry["syms"]:
                 entry["syms"].append(sym_raw)
 
-            border_raw = _cell_str(row[border_c]) if border_c < len(row) else ""
+            border_raw = _cell_str(row[border_c]).replace("Æ", "∅").replace("æ", "∅") if border_c < len(row) else ""
             if border_raw and border_raw != sym_raw:
                 if border_raw not in entry["borders"]:
                     entry["borders"].append(border_raw)
@@ -272,7 +272,7 @@ def _parse_flat_sheet(ws: Worksheet, repo: CatalogRepository) -> tuple[int, int]
             size_category=_get(row, "size_category", "meret", "méret") or None,
             material=_get(row, "material", "anyag", "alapanyag") or None,
             symmetry=_get(row, "symmetry", "matrix", "mátrix") or None,
-            border_codes=_get(row, "border_codes", "szel_sarok", "szél/sarok") or None,
+            border_codes=_get(row, "border_codes", "szel_sarok", "szél/sarok").replace("Æ", "∅").replace("æ", "∅") or None,
             themes=themes or None,
         )
         boxes += 1

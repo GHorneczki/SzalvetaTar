@@ -14,6 +14,16 @@ import Icon from "./Icon";
 import { BoxTableSkeleton } from "./Skeleton";
 import TagSelector from "./TagSelector";
 
+const BOXES_FILTERS_OPEN_KEY = "szalvetatar_boxes_show_filters";
+
+function readBoxesShowFiltersPref(): boolean {
+  try {
+    return window.localStorage.getItem(BOXES_FILTERS_OPEN_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 interface BoxesViewProps {
   onOpenBox: (boxCode: string) => void;
   initialSummaryBoxCode?: string;
@@ -28,7 +38,7 @@ export default function BoxesView({
   const [boxes, setBoxes] = useState<BoxItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [showFilters, setShowFilters] = useState(true);
+  const [showFilters, setShowFilters] = useState<boolean>(() => readBoxesShowFiltersPref());
 
   const [q, setQ] = useState("");
   const [shelfSide, setShelfSide] = useState("");
@@ -108,7 +118,17 @@ export default function BoxesView({
         <button
           type="button"
           className={`btn btn-sm${showFilters ? " btn-tonal" : ""}`}
-          onClick={() => setShowFilters((s) => !s)}
+          onClick={() =>
+            setShowFilters((s) => {
+              const next = !s;
+              try {
+                window.localStorage.setItem(BOXES_FILTERS_OPEN_KEY, next ? "1" : "0");
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            })
+          }
         >
           <Icon name="filter_list" size={16} />
           Szűrők
@@ -300,9 +320,21 @@ export default function BoxesView({
                     <td>
                       {b.size_category || "—"} {b.material}
                     </td>
-                    <td>{[b.symmetry, b.border_codes].filter(Boolean).join(" · ") || "—"}</td>
+                    <td>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        {[b.symmetry, b.border_codes].filter(Boolean).join(" · ") || "—"}
+                        {(b.lock_symmetry || b.lock_border) && (
+                          <Icon name="lock" size={13} style={{ color: "var(--primary)" }} />
+                        )}
+                      </span>
+                    </td>
                     <td style={{ maxWidth: 280 }}>
-                      {b.themes || (b.is_empty ? "üres" : "—")}
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        {b.themes || (b.is_empty ? "üres" : "—")}
+                        {b.lock_themes && (
+                          <Icon name="lock" size={13} style={{ color: "var(--primary)" }} />
+                        )}
+                      </span>
                     </td>
                     <td className="tabular">{b.scanned_count}</td>
                     <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>

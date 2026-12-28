@@ -34,6 +34,11 @@ def _safe_fts_query(q: str) -> str:
 def _row_to_box(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["is_empty"] = bool(data.get("is_empty"))
+    data["lock_symmetry"] = bool(data.get("lock_symmetry"))
+    data["lock_border"] = bool(data.get("lock_border"))
+    data["lock_themes"] = bool(data.get("lock_themes"))
+    if isinstance(data.get("border_codes"), str) and "Æ" in data["border_codes"]:
+        data["border_codes"] = data["border_codes"].replace("Æ", "∅")
     if "scanned_count" not in data:
         data["scanned_count"] = 0
     return data
@@ -197,6 +202,9 @@ class CatalogRepository:
         symmetry: str | None = None,
         border_codes: str | None = None,
         themes: str | None = None,
+        lock_symmetry: bool | None = None,
+        lock_border: bool | None = None,
+        lock_themes: bool | None = None,
         legacy_count: int | None = None,
         is_empty: bool | None = None,
         notes: str | None = None,
@@ -207,6 +215,11 @@ class CatalogRepository:
             raise ValueError("A dobozkód nem lehet üres.")
         if cleaned_code.isdigit() and len(cleaned_code) < 3:
             cleaned_code = cleaned_code.zfill(3)
+        norm_borders_input = (
+            border_codes.replace("Æ", "∅").replace("æ", "∅").strip()
+            if border_codes is not None
+            else None
+        )
 
         with self.db.connect() as conn:
             existing = conn.execute(
@@ -220,8 +233,9 @@ class CatalogRepository:
                     INSERT INTO boxes (
                         code, shelf_side, shelf_row, shelf_depth,
                         size_category, material, symmetry, border_codes,
-                        themes, legacy_count, is_empty, notes, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                        themes, lock_symmetry, lock_border, lock_themes,
+                        legacy_count, is_empty, notes, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                     """,
                     (
                         cleaned_code,
@@ -231,8 +245,11 @@ class CatalogRepository:
                         (size_category or "").strip(),
                         (material or "").strip().upper(),
                         (symmetry or "").strip(),
-                        (border_codes or "").strip(),
+                        norm_borders_input or "",
                         (themes or "").strip(),
+                        int(bool(lock_symmetry)),
+                        int(bool(lock_border)),
+                        int(bool(lock_themes)),
                         int(legacy_count or 0),
                         int(bool(is_empty)),
                         (notes or "").strip(),
@@ -246,8 +263,11 @@ class CatalogRepository:
                     "size_category": existing["size_category"] if size_category is None else size_category.strip(),
                     "material": existing["material"] if material is None else material.strip().upper(),
                     "symmetry": existing["symmetry"] if symmetry is None else symmetry.strip(),
-                    "border_codes": existing["border_codes"] if border_codes is None else border_codes.strip(),
+                    "border_codes": existing["border_codes"] if norm_borders_input is None else norm_borders_input,
                     "themes": existing["themes"] if themes is None else themes.strip(),
+                    "lock_symmetry": existing["lock_symmetry"] if lock_symmetry is None else int(bool(lock_symmetry)),
+                    "lock_border": existing["lock_border"] if lock_border is None else int(bool(lock_border)),
+                    "lock_themes": existing["lock_themes"] if lock_themes is None else int(bool(lock_themes)),
                     "legacy_count": existing["legacy_count"] if legacy_count is None else int(legacy_count),
                     "is_empty": existing["is_empty"] if is_empty is None else int(bool(is_empty)),
                     "notes": existing["notes"] if notes is None else notes.strip(),
@@ -257,8 +277,9 @@ class CatalogRepository:
                     UPDATE boxes SET
                         shelf_side = ?, shelf_row = ?, shelf_depth = ?,
                         size_category = ?, material = ?, symmetry = ?,
-                        border_codes = ?, themes = ?, legacy_count = ?,
-                        is_empty = ?, notes = ?, updated_at = datetime('now')
+                        border_codes = ?, themes = ?,
+                        lock_symmetry = ?, lock_border = ?, lock_themes = ?,
+                        legacy_count = ?, is_empty = ?, notes = ?, updated_at = datetime('now')
                     WHERE code = ?
                     """,
                     (
@@ -270,6 +291,9 @@ class CatalogRepository:
                         merged["symmetry"],
                         merged["border_codes"],
                         merged["themes"],
+                        merged["lock_symmetry"],
+                        merged["lock_border"],
+                        merged["lock_themes"],
                         merged["legacy_count"],
                         merged["is_empty"],
                         merged["notes"],
@@ -338,6 +362,52 @@ class CatalogRepository:
                 """,
                 (cleaned,),
             ).fetchone()
+            size_rows = conn.execute(
+                """
+                SELECT size_category AS val, COUNT(*) AS cnt
+                FROM napkins
+                WHERE box_code = ? AND status = 'in_box' AND size_category != ''
+                GROUP BY size_category
+                ORDER BY cnt DESC, size_category ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+            mat_rows = conn.execute(
+                """
+                SELECT UPPER(material) AS val, COUNT(*) AS cnt
+                FROM napkins
+                WHERE box_code = ? AND status = 'in_box' AND material != ''
+                GROUP BY UPPER(material)
+                ORDER BY cnt DESC, val ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+            sym_rows = conn.execute(
+                """
+                SELECT symmetry AS val, COUNT(*) AS cnt
+                FROM napkins
+                WHERE box_code = ? AND status = 'in_box' AND symmetry != ''
+                GROUP BY symmetry
+                ORDER BY cnt DESC, symmetry ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+            border_rows = conn.execute(
+                """
+                SELECT border_code AS val, COUNT(*) AS cnt
+                FROM napkins
+                WHERE box_code = ? AND status = 'in_box' AND border_code != ''
+                GROUP BY border_code
+                ORDER BY cnt DESC, border_code ASC
+                """,
+                (cleaned,),
+            ).fetchall()
+
+        detected_borders: list[str] = []
+        for r in border_rows:
+            norm_b = _try_normalize_border(str(r["val"]))
+            if norm_b and norm_b not in detected_borders:
+                detected_borders.append(norm_b)
 
         theme_counts: list[dict[str, Any]] = [
             {"name": str(r["name"]), "count": int(r["count"])} for r in tag_rows
@@ -354,6 +424,13 @@ class CatalogRepository:
             "napkin_count": int(box.get("scanned_count", 0)),
             "theme_counts": theme_counts,
             "untagged_count": int(untagged_row["cnt"]) if untagged_row else 0,
+            "detected_contents": {
+                "size_categories": [str(r["val"]) for r in size_rows],
+                "materials": [str(r["val"]) for r in mat_rows],
+                "symmetries": [str(r["val"]) for r in sym_rows],
+                "border_codes": detected_borders,
+                "tags": [str(r["name"]) for r in tag_rows],
+            },
         }
 
     def list_boxes(
@@ -546,6 +623,8 @@ class CatalogRepository:
             (napkin_id,),
         ).fetchall()
         tags_text = " ".join(r["display_name"] for r in tag_rows)
+        bc_raw = row["border_code"] or ""
+        bc_fts = f"{bc_raw} {bc_raw[:-1]}S" if bc_raw.endswith("∅") else bc_raw
         conn.execute(
             """
             INSERT INTO napkins_fts (
@@ -560,7 +639,7 @@ class CatalogRepository:
                 row["box_code"] or "",
                 row["size_category"] or "",
                 row["symmetry"] or "",
-                row["border_code"] or "",
+                bc_fts,
             ),
         )
 
@@ -699,6 +778,68 @@ class CatalogRepository:
                 (tid,),
             )
 
+    def _validate_box_compatibility(
+        self,
+        conn: sqlite3.Connection,
+        box_code: str,
+        *,
+        size_category: str,
+        material: str,
+        symmetry: str,
+        border_code: str,
+        tags: list[str],
+    ) -> None:
+        box_row = conn.execute(
+            "SELECT * FROM boxes WHERE code = ?", (box_code,)
+        ).fetchone()
+        if box_row is None:
+            return
+
+        box_size = str(box_row["size_category"] or "").strip()
+        if box_size and size_category.strip().casefold() != box_size.casefold():
+            raise ValueError(
+                f"A szalvéta mérete ({size_category}) nem egyezik a(z) #{box_code} doboz méretével ({box_size})."
+            )
+
+        box_mat = str(box_row["material"] or "").strip().upper()
+        nap_mat = material.strip().upper()
+        if box_mat and nap_mat != box_mat:
+            raise ValueError(
+                f"A szalvéta alapanyaga ({nap_mat}) nem egyezik a(z) #{box_code} doboz alapanyagával ({box_mat})."
+            )
+
+        if bool(box_row["lock_symmetry"]):
+            allowed_syms = _split_tokens(box_row["symmetry"])
+            nap_sym = normalize_tag_key(symmetry) if symmetry.strip() else ""
+            if allowed_syms and nap_sym not in allowed_syms:
+                raise ValueError(
+                    f"A(z) #{box_code} doboz mátrixa zárolva van ({box_row['symmetry']})."
+                )
+
+        if bool(box_row["lock_border"]):
+            allowed_borders = {
+                normalize_tag_key(_try_normalize_border(tok))
+                for tok in _split_display_tokens(box_row["border_codes"])
+                if tok.strip()
+            }
+            nap_border = (
+                normalize_tag_key(_try_normalize_border(border_code))
+                if border_code.strip()
+                else ""
+            )
+            if allowed_borders and nap_border not in allowed_borders:
+                raise ValueError(
+                    f"A(z) #{box_code} doboz szél/sarok kódja zárolva van ({box_row['border_codes']})."
+                )
+
+        if bool(box_row["lock_themes"]):
+            allowed_themes = _split_tokens(box_row["themes"])
+            nap_tags = {normalize_tag_key(t) for t in tags if t.strip()}
+            if allowed_themes and not (nap_tags & allowed_themes):
+                raise ValueError(
+                    f"A(z) #{box_code} doboz témája zárolva van ({box_row['themes']})."
+                )
+
     def create_napkin(
         self,
         *,
@@ -736,6 +877,15 @@ class CatalogRepository:
 
         with self.db.connect() as conn:
             if cleaned_box:
+                self._validate_box_compatibility(
+                    conn,
+                    cleaned_box,
+                    size_category=size_category,
+                    material=material,
+                    symmetry=norm_symmetry,
+                    border_code=norm_border,
+                    tags=tags or [],
+                )
                 # Ensure FK target exists if user typed a brand-new box code during scanning.
                 conn.execute(
                     "INSERT OR IGNORE INTO boxes (code, size_category, material) VALUES (?, ?, ?)",
@@ -849,6 +999,7 @@ class CatalogRepository:
                 updates["quantity"] = max(1, int(updates["quantity"]))
 
             old_box = existing["box_code"]
+            final_box = old_box
             if "box_code" in updates:
                 new_box = updates["box_code"]
                 if isinstance(new_box, str):
@@ -857,6 +1008,38 @@ class CatalogRepository:
                         new_box = new_box.zfill(3)
                 updates["box_code"] = new_box
                 updates["status"] = "in_box" if new_box else "removed"
+                final_box = new_box
+
+            if final_box:
+                final_size = str(updates.get("size_category", existing["size_category"]))
+                final_mat = str(updates.get("material", existing["material"]))
+                final_sym = str(updates.get("symmetry", existing["symmetry"]))
+                final_border = str(updates.get("border_code", existing["border_code"]))
+                if tags is not None:
+                    final_tags = tags
+                else:
+                    tag_rows = conn.execute(
+                        """
+                        SELECT t.display_name
+                        FROM tags t
+                        JOIN napkin_tags nt ON nt.tag_id = t.id
+                        WHERE nt.napkin_id = ?
+                        """,
+                        (napkin_id,),
+                    ).fetchall()
+                    final_tags = [str(r["display_name"]) for r in tag_rows]
+                self._validate_box_compatibility(
+                    conn,
+                    final_box,
+                    size_category=final_size,
+                    material=final_mat,
+                    symmetry=final_sym,
+                    border_code=final_border,
+                    tags=final_tags,
+                )
+
+            if "box_code" in updates:
+                new_box = updates["box_code"]
                 if new_box:
                     conn.execute(
                         "INSERT OR IGNORE INTO boxes (code, size_category, material) VALUES (?, ?, ?)",

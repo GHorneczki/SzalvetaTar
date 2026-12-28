@@ -511,28 +511,32 @@ def create_server_app(
         # Post-save recropping is not needed: store only cropped image and thumbnail.
         paths = media.save_napkin_media(cropped_bytes=crop_resp.content)
         auto_tag_keys = {normalize_tag_key(t) for t in body.auto_tags if t.strip()}
-        napkin = repo.create_napkin(
-            name=body.name,
-            notes=body.notes,
-            width_mm=body.width_mm,
-            height_mm=body.height_mm,
-            size_category=body.size_category,
-            shape=body.shape,
-            material=body.material,
-            symmetry=body.symmetry,
-            border_code=body.border_code,
-            rotation_deg=body.rotation_deg,
-            quantity=body.quantity,
-            box_code=body.box_code,
-            tags=body.tags,
-            auto_tags=auto_tag_keys or None,
-            cropped_path=str(paths["cropped_path"]),
-            thumbnail_path=str(paths["thumbnail_path"]),
-            mat_path=None,
-            raw_path=None,
-            quad_norm=body.quad_norm,
-            px_per_mm=body.px_per_mm,
-        )
+        try:
+            napkin = repo.create_napkin(
+                name=body.name,
+                notes=body.notes,
+                width_mm=body.width_mm,
+                height_mm=body.height_mm,
+                size_category=body.size_category,
+                shape=body.shape,
+                material=body.material,
+                symmetry=body.symmetry,
+                border_code=body.border_code,
+                rotation_deg=body.rotation_deg,
+                quantity=body.quantity,
+                box_code=body.box_code,
+                tags=body.tags,
+                auto_tags=auto_tag_keys or None,
+                cropped_path=str(paths["cropped_path"]),
+                thumbnail_path=str(paths["thumbnail_path"]),
+                mat_path=None,
+                raw_path=None,
+                quad_norm=body.quad_norm,
+                px_per_mm=body.px_per_mm,
+            )
+        except ValueError as exc:
+            media.delete_paths([paths["cropped_path"], paths["thumbnail_path"]])
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         # Index visual embedding & perceptual hashes immediately.
         crop_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
         if crop_img is not None:
@@ -626,13 +630,16 @@ def create_server_app(
             if auto_tags_raw is not None
             else None
         )
-        item = repo.update_napkin(
-            napkin_id,
-            box_event_note=note,
-            tags=tags,
-            auto_tags=auto_tag_keys,
-            **payload,
-        )
+        try:
+            item = repo.update_napkin(
+                napkin_id,
+                box_event_note=note,
+                tags=tags,
+                auto_tags=auto_tag_keys,
+                **payload,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if item is None:
             raise HTTPException(status_code=404, detail="A szalvéta nem található.")
         similarity.invalidate()

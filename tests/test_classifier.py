@@ -71,7 +71,7 @@ class ClassifierTests(unittest.TestCase):
         res = self.classifier.classify(img, shape=NapkinShape.RECTANGULAR)
         tag_names = {t.name for t in res.suggested_tags}
         self.assertEqual(res.symmetry, "egyszínű")
-        self.assertEqual(res.border_code, "NNÆ")
+        self.assertEqual(res.border_code, "NN∅")
         self.assertIn("Egyszínű", tag_names)
         self.assertIn("Piros", tag_names)
 

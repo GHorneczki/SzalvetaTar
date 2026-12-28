@@ -78,26 +78,32 @@ export default function App() {
           <button
             type="button"
             className={`tab-btn${tab === "scan" ? " active" : ""}`}
+            title="Szkennelés"
+            aria-label="Szkennelés"
             onClick={() => setTab("scan")}
           >
             <Icon name="photo_camera" size={18} />
-            Szkennelés
+            <span className="tab-label">Szkennelés</span>
           </button>
           <button
             type="button"
             className={`tab-btn${tab === "catalog" ? " active" : ""}`}
+            title="Katalógus"
+            aria-label="Katalógus"
             onClick={() => setTab("catalog")}
           >
             <Icon name="image" size={18} />
-            Katalógus
+            <span className="tab-label">Katalógus</span>
           </button>
           <button
             type="button"
             className={`tab-btn${tab === "boxes" ? " active" : ""}`}
+            title="Dobozok"
+            aria-label="Dobozok"
             onClick={() => setTab("boxes")}
           >
             <Icon name="inventory_2" size={18} />
-            Dobozok
+            <span className="tab-label">Dobozok</span>
           </button>
         </nav>
       </header>

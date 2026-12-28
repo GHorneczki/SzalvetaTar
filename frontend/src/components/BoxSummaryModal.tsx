@@ -132,7 +132,10 @@ export default function BoxSummaryModal({
                   <div className="field-row" style={{ flexWrap: "wrap", alignItems: "flex-start", gap: 14 }}>
                     {symmetries.length > 0 && (
                       <div className="field">
-                        <span className="field-label">Mátrix</span>
+                        <span className="field-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          Mátrix
+                          {box.lock_symmetry && <Icon name="lock" size={13} style={{ color: "var(--primary)" }} />}
+                        </span>
                         <div className="chip-group">
                           {symmetries.map((s) => (
                             <span key={s} className="code-badge">
@@ -144,7 +147,10 @@ export default function BoxSummaryModal({
                     )}
                     {borders.length > 0 && (
                       <div className="field">
-                        <span className="field-label">Szél / sarok</span>
+                        <span className="field-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          Szél / sarok
+                          {box.lock_border && <Icon name="lock" size={13} style={{ color: "var(--primary)" }} />}
+                        </span>
                         <div className="chip-group">
                           {borders.map((b) => (
                             <span key={b} className="code-badge neutral">
@@ -159,7 +165,10 @@ export default function BoxSummaryModal({
 
                 {declaredThemes.length > 0 && (
                   <div className="field">
-                    <span className="field-label">Beállított témák</span>
+                    <span className="field-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      Beállított témák
+                      {box.lock_themes && <Icon name="lock" size={13} style={{ color: "var(--primary)" }} />}
+                    </span>
                     <div className="chip-group">
                       {declaredThemes.map((t) => (
                         <span key={t} className="card-tag">

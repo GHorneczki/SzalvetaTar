@@ -333,7 +333,7 @@ def analyze_matrix_and_border(
     fg_mask: np.ndarray,
     shape: NapkinShape,
 ) -> dict[str, Any]:
-    """Determine Hungarian symmetry code and V/N + T/Æ border code for non-shaped napkins."""
+    """Determine Hungarian symmetry code and V/N + T/∅ border code for non-shaped napkins."""
     if shape == NapkinShape.SHAPED:
         return {
             "symmetry": "",
@@ -432,7 +432,7 @@ def analyze_matrix_and_border(
         if total_ink >= 0.015:
             has_center = True
 
-    border_code = f"{'V' if has_edge else 'N'}{'V' if has_corner else 'N'}{'T' if has_center else 'Æ'}"
+    border_code = f"{'V' if has_edge else 'N'}{'V' if has_corner else 'N'}{'T' if has_center else '∅'}"
     border_conf = 0.72 if (has_corner or has_edge or has_center) else 0.50
 
     # Active quadrants for partial-sided patterns.

@@ -22,6 +22,7 @@ class TaxonomyTests(unittest.TestCase):
     def test_border_code_normalization(self) -> None:
         self.assertEqual(normalize_border_code("VVT"), BorderCode.VVT)
         self.assertEqual(normalize_border_code("nvs"), BorderCode.NV_EMPTY)
+        self.assertEqual(normalize_border_code("NV∅"), BorderCode.NV_EMPTY)
         self.assertEqual(normalize_border_code("NVÆ"), BorderCode.NV_EMPTY)
         self.assertEqual(normalize_border_code("vvs"), BorderCode.VV_EMPTY)
         self.assertEqual(normalize_border_code("nns"), BorderCode.NN_EMPTY)

@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS boxes (
     symmetry TEXT DEFAULT '',
     border_codes TEXT DEFAULT '',
     themes TEXT DEFAULT '',
+    lock_symmetry INTEGER NOT NULL DEFAULT 0,
+    lock_border INTEGER NOT NULL DEFAULT 0,
+    lock_themes INTEGER NOT NULL DEFAULT 0,
     legacy_count INTEGER DEFAULT 0,
     is_empty INTEGER DEFAULT 0,
     notes TEXT DEFAULT '',
@@ -213,6 +216,21 @@ class Database:
                 conn.execute(
                     "ALTER TABLE napkins ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1"
                 )
+            box_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(boxes)").fetchall()
+            }
+            for lock_col in ("lock_symmetry", "lock_border", "lock_themes"):
+                if lock_col not in box_cols:
+                    conn.execute(
+                        f"ALTER TABLE boxes ADD COLUMN {lock_col} INTEGER NOT NULL DEFAULT 0"
+                    )
+            # Migrate legacy 'Æ' border notation to '∅'.
+            conn.execute(
+                "UPDATE napkins SET border_code = REPLACE(border_code, 'Æ', '∅') WHERE border_code LIKE '%Æ%'"
+            )
+            conn.execute(
+                "UPDATE boxes SET border_codes = REPLACE(border_codes, 'Æ', '∅') WHERE border_codes LIKE '%Æ%'"
+            )
             if seed_tags:
                 conn.executemany(
                     "INSERT OR IGNORE INTO tags (name, display_name) VALUES (?, ?)",

@@ -47,6 +47,8 @@ body,
   margin: 0;
   padding: 0;
   height: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
   font-family:
     "Roboto",
     "Google Sans Text",
@@ -1105,6 +1107,77 @@ body,
   background: var(--primary-soft);
 }
 
+.tag-option.disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.tag-option.disabled:hover {
+  background: transparent;
+}
+
+.incompatible-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
+  background: var(--danger-soft);
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+
+.lock-toggle-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.lock-toggle-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+}
+
+.lock-toggle-btn.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.detected-contents-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-surface);
+  border: 1px solid var(--primary-soft);
+}
+
+.detected-contents-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.detected-contents-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary-soft-text);
+}
+
 /* Catalog & Boxes pages */
 
 .page-scroll {
@@ -2052,8 +2125,29 @@ tr:last-child td {
   }
 }
 
-/* Narrow phone portrait: stack comparison captions cleanly */
-@media (max-width: 560px) {
+/* Narrow mobile vertical view: icon-only top navigation to prevent overflow */
+@media (max-width: 540px) {
+  .topbar {
+    padding: 0 10px;
+  }
+
+  .topbar-tabs {
+    width: 100%;
+    justify-content: space-evenly;
+    gap: 4px;
+  }
+
+  .tab-btn {
+    padding: 0;
+    width: 52px;
+    height: 36px;
+    justify-content: center;
+  }
+
+  .tab-label {
+    display: none;
+  }
+
   .compare-captions {
     grid-template-columns: 1fr;
     gap: 10px;

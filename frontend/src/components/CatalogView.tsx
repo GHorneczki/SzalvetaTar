@@ -8,6 +8,15 @@ import { CatalogGridSkeleton } from "./Skeleton";
 import TagSelector from "./TagSelector";
 
 const PAGE_SIZE = 24;
+const CATALOG_FILTERS_OPEN_KEY = "szalvetatar_catalog_show_filters";
+
+function readShowFiltersPref(): boolean {
+  try {
+    return window.localStorage.getItem(CATALOG_FILTERS_OPEN_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 interface CatalogViewProps {
   initialBoxFilter: string;
@@ -47,7 +56,7 @@ export default function CatalogView({
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [activeId, setActiveId] = useState<number | null>(initialNapkinId);
-  const [showFilters, setShowFilters] = useState(true);
+  const [showFilters, setShowFilters] = useState<boolean>(() => readShowFiltersPref());
 
   useEffect(() => {
     if (initialNapkinId !== null) {
@@ -239,7 +248,17 @@ export default function CatalogView({
         <button
           type="button"
           className={`btn btn-sm${showFilters ? " btn-tonal" : ""}`}
-          onClick={() => setShowFilters((s) => !s)}
+          onClick={() =>
+            setShowFilters((s) => {
+              const next = !s;
+              try {
+                window.localStorage.setItem(CATALOG_FILTERS_OPEN_KEY, next ? "1" : "0");
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            })
+          }
         >
           <Icon name="filter_list" size={16} />
           Szűrők
@@ -544,7 +563,7 @@ export default function CatalogView({
                     loading="lazy"
                   />
                   {item.quantity > 1 && (
-                    <span className="card-qty-badge">×{item.quantity} db</span>
+                    <span className="card-qty-badge">{item.quantity} db</span>
                   )}
                 </div>
                 <div className="napkin-card-body">

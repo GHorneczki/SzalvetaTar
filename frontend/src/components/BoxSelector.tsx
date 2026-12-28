@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import type { BoxItem } from "../types";
+import { checkBoxCompatibility } from "../types";
+import type { BoxItem, NapkinBoxCandidateAttrs } from "../types";
 import BoxModal from "./BoxModal";
 import Icon from "./Icon";
 
@@ -26,6 +27,8 @@ interface BoxSelectorProps {
   lastUsedBoxCode?: string | null;
   defaultSizeCategory?: string;
   defaultMaterial?: string;
+  napkinAttrs?: NapkinBoxCandidateAttrs;
+  onIncompatibleAutoClear?: () => void;
   placeholder?: string;
 }
 
@@ -35,6 +38,8 @@ export default function BoxSelector({
   lastUsedBoxCode,
   defaultSizeCategory = "18",
   defaultMaterial = "T",
+  napkinAttrs,
+  onIncompatibleAutoClear,
   placeholder = "Doboz keresése vagy új kód...",
 }: BoxSelectorProps) {
   const [boxes, setBoxes] = useState<BoxItem[]>([]);
@@ -66,38 +71,66 @@ export default function BoxSelector({
     return () => document.removeEventListener("mousedown", onOutside);
   }, []);
 
-  const filtered = useMemo(() => {
+  const filteredWithCompat = useMemo(() => {
     const qNorm = foldHu(query);
-    if (!qNorm) return boxes.slice(0, 40);
-    return boxes
-      .filter((b) => {
-        const hay = foldHu(
-          [
-            b.code,
-            b.size_category,
-            b.material,
-            b.symmetry,
-            b.border_codes,
-            b.themes,
-            b.shelf_side,
-          ].join(" "),
-        );
-        return hay.includes(qNorm);
-      })
-      .slice(0, 40);
-  }, [boxes, query]);
+    const matching = !qNorm
+      ? boxes
+      : boxes.filter((b) => {
+          const hay = foldHu(
+            [
+              b.code,
+              b.size_category,
+              b.material,
+              b.symmetry,
+              b.border_codes,
+              b.themes,
+              b.shelf_side,
+            ].join(" "),
+          );
+          return hay.includes(qNorm);
+        });
+    const annotated = matching.map((b) => ({
+      box: b,
+      check: napkinAttrs ? checkBoxCompatibility(b, napkinAttrs) : { compatible: true },
+    }));
+    // Show compatible boxes first so valid choices are immediately at the top
+    annotated.sort((a, b) => Number(b.check.compatible) - Number(a.check.compatible));
+    return annotated.slice(0, 40);
+  }, [boxes, query, napkinAttrs]);
 
   const exactCodeExists = useMemo(() => {
     const raw = query.trim();
     if (!raw) return true;
     const norm = normalizeBoxCode(raw).toLowerCase();
-    return boxes.some((b) => b.code.toLowerCase() === norm || b.code.toLowerCase() === raw.toLowerCase());
+    return boxes.some(
+      (b) => b.code.toLowerCase() === norm || b.code.toLowerCase() === raw.toLowerCase(),
+    );
   }, [boxes, query]);
 
   const selectedBox = useMemo(
     () => (value ? boxes.find((b) => b.code === value) ?? null : null),
     [boxes, value],
   );
+
+  const selectedCheck = useMemo(
+    () =>
+      selectedBox && napkinAttrs
+        ? checkBoxCompatibility(selectedBox, napkinAttrs)
+        : { compatible: true },
+    [selectedBox, napkinAttrs],
+  );
+
+  const lastBoxCheck = useMemo(() => {
+    if (!lastUsedBoxCode || !napkinAttrs) return { compatible: true };
+    const b = boxes.find((item) => item.code === lastUsedBoxCode);
+    return b ? checkBoxCompatibility(b, napkinAttrs) : { compatible: true };
+  }, [boxes, lastUsedBoxCode, napkinAttrs]);
+
+  useEffect(() => {
+    if (selectedBox && !selectedCheck.compatible && onIncompatibleAutoClear) {
+      onIncompatibleAutoClear();
+    }
+  }, [selectedBox, selectedCheck.compatible, onIncompatibleAutoClear]);
 
   const openCreateModal = (rawCode: string) => {
     setCreateCode(rawCode.trim());
@@ -118,7 +151,15 @@ export default function BoxSelector({
           <button
             type="button"
             className={`chip${value === lastUsedBoxCode ? " active" : ""}`}
-            onClick={() => onChange(lastUsedBoxCode)}
+            disabled={!lastBoxCheck.compatible}
+            title={
+              lastBoxCheck.compatible
+                ? undefined
+                : `Nem kompatibilis (${lastBoxCheck.reason})`
+            }
+            onClick={() => {
+              if (lastBoxCheck.compatible) onChange(lastUsedBoxCode);
+            }}
           >
             <Icon name="schedule" size={14} />
             Legutóbbi: #{lastUsedBoxCode}
@@ -150,6 +191,12 @@ export default function BoxSelector({
         </div>
       )}
 
+      {selectedBox && !selectedCheck.compatible && (
+        <div className="error-line" style={{ fontSize: 12, padding: "6px 10px" }}>
+          Nem tehető a(z) #{selectedBox.code} dobozba ({selectedCheck.reason}).
+        </div>
+      )}
+
       <div style={{ position: "relative" }}>
         <div className="input-with-icon">
           <Icon name="search" size={16} />
@@ -169,15 +216,23 @@ export default function BoxSelector({
                 const norm = normalizeBoxCode(query).toLowerCase();
                 const exact = boxes.find((b) => b.code.toLowerCase() === norm);
                 if (exact) {
-                  onChange(exact.code);
-                  setQuery("");
-                  setOpen(false);
+                  const chk = napkinAttrs
+                    ? checkBoxCompatibility(exact, napkinAttrs)
+                    : { compatible: true };
+                  if (chk.compatible) {
+                    onChange(exact.code);
+                    setQuery("");
+                    setOpen(false);
+                  }
                 } else if (!exactCodeExists) {
                   openCreateModal(query);
-                } else if (filtered.length > 0) {
-                  onChange(filtered[0].code);
-                  setQuery("");
-                  setOpen(false);
+                } else {
+                  const firstOk = filteredWithCompat.find((item) => item.check.compatible);
+                  if (firstOk) {
+                    onChange(firstOk.box.code);
+                    setQuery("");
+                    setOpen(false);
+                  }
                 }
               }
             }}
@@ -198,43 +253,53 @@ export default function BoxSelector({
                 </span>
               </button>
             )}
-            {filtered.map((b) => (
+            {filteredWithCompat.map(({ box: b, check }) => (
               <button
                 key={b.code}
                 type="button"
-                className="tag-option"
+                className={`tag-option${check.compatible ? "" : " disabled"}`}
+                disabled={!check.compatible}
+                title={check.compatible ? undefined : `Nem kompatibilis: ${check.reason}`}
                 onClick={() => {
+                  if (!check.compatible) return;
                   onChange(b.code);
                   setQuery("");
                   setOpen(false);
                 }}
               >
-                <span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                   <strong className="tabular">#{b.code}</strong>
-                  {" · "}
+                  <span>·</span>
                   <span className="muted">
                     {[b.size_category, b.material, b.symmetry, b.border_codes]
                       .filter(Boolean)
                       .join(" ")}
                   </span>
+                  {(b.lock_symmetry || b.lock_border || b.lock_themes) && (
+                    <Icon name="lock" size={12} style={{ color: "var(--text-muted)" }} />
+                  )}
                 </span>
-                {b.themes && (
-                  <span
-                    className="muted"
-                    style={{
-                      fontSize: 12,
-                      maxWidth: 150,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {b.themes}
-                  </span>
+                {check.compatible ? (
+                  b.themes && (
+                    <span
+                      className="muted"
+                      style={{
+                        fontSize: 12,
+                        maxWidth: 150,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {b.themes}
+                    </span>
+                  )
+                ) : (
+                  <span className="incompatible-badge">{check.reason}</span>
                 )}
               </button>
             ))}
-            {filtered.length === 0 && exactCodeExists && (
+            {filteredWithCompat.length === 0 && exactCodeExists && (
               <div className="tag-option muted">Nincs további találat</div>
             )}
           </div>
@@ -246,8 +311,11 @@ export default function BoxSelector({
           mode="create"
           initialBox={{
             code: createCode,
-            size_category: defaultSizeCategory,
-            material: defaultMaterial,
+            size_category: napkinAttrs?.size_category || defaultSizeCategory,
+            material: napkinAttrs?.material || defaultMaterial,
+            symmetry: napkinAttrs?.symmetry || "",
+            border_codes: napkinAttrs?.border_code || "",
+            themes: napkinAttrs?.tags.join(", ") || "",
           }}
           onClose={() => setCreateCode(null)}
           onSaved={(created) => {

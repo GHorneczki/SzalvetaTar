@@ -213,7 +213,7 @@ class ServerApiTests(unittest.TestCase):
                 self.assertGreaterEqual(cmp_data["similarity"], 0.90)
                 self.assertGreater(len(cmp_data["matches"]), 0)
 
-                # Box summary endpoint (exact theme counts + 404 for unknown box)
+                # Box summary endpoint (exact theme counts + detected contents + 404 for unknown box)
                 sum_resp = client.get("/api/boxes/126/summary")
                 self.assertEqual(sum_resp.status_code, 200)
                 sum_data = sum_resp.json()
@@ -222,7 +222,53 @@ class ServerApiTests(unittest.TestCase):
                 tc_map = {t["name"]: t["count"] for t in sum_data["theme_counts"]}
                 self.assertEqual(tc_map.get("Karácsony"), 1)
                 self.assertEqual(tc_map.get("Csillag"), 1)
+                det_contents = sum_data["detected_contents"]
+                self.assertEqual(det_contents["size_categories"], ["18"])
+                self.assertEqual(det_contents["materials"], ["T"])
+                self.assertEqual(det_contents["symmetries"], ["4E"])
+                self.assertEqual(det_contents["border_codes"], ["VVT"])
+                self.assertIn("Karácsony", det_contents["tags"])
                 self.assertEqual(client.get("/api/boxes/999/summary").status_code, 404)
+
+                # Box compatibility enforcement: size, material & optional locks
+                bad_size = client.patch(f"/api/napkins/{nid}", json={"size_category": "21"})
+                self.assertEqual(bad_size.status_code, 400)
+                bad_mat = client.patch(f"/api/napkins/{nid}", json={"material": "R"})
+                self.assertEqual(bad_mat.status_code, 400)
+                lock_resp = client.put(
+                    "/api/boxes/126",
+                    json={
+                        "code": "126",
+                        "lock_symmetry": True,
+                        "lock_border": True,
+                        "lock_themes": True,
+                    },
+                )
+                self.assertEqual(lock_resp.status_code, 200)
+                self.assertTrue(lock_resp.json()["lock_symmetry"])
+                self.assertEqual(
+                    client.patch(f"/api/napkins/{nid}", json={"symmetry": "4K"}).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.patch(f"/api/napkins/{nid}", json={"border_code": "NN∅"}).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.patch(f"/api/napkins/{nid}", json={"tags": ["Halloween"]}).status_code,
+                    400,
+                )
+                # Compatible change stays allowed
+                self.assertEqual(
+                    client.patch(f"/api/napkins/{nid}", json={"symmetry": "3+1"}).status_code,
+                    200,
+                )
+                # Unlock & restore symmetry for downstream assertions
+                client.put(
+                    "/api/boxes/126",
+                    json={"code": "126", "lock_symmetry": False, "lock_border": False, "lock_themes": False},
+                )
+                client.patch(f"/api/napkins/{nid}", json={"symmetry": "4E"})
 
                 # Phase 7: single & bulk classify endpoints
                 single_cls = client.post(f"/api/napkins/{nid}/classify?apply=false")
@@ -270,7 +316,7 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(mat_ok.json()["total"], 1)
                 mat_miss = client.get("/api/napkins", params={"symmetry": "3+1"})
                 self.assertEqual(mat_miss.json()["total"], 0)
-                border_miss = client.get("/api/napkins", params={"border_code": "NNÆ"})
+                border_miss = client.get("/api/napkins", params={"border_code": "NN∅"})
                 self.assertEqual(border_miss.json()["total"], 0)
 
                 # Quantity filtering & update

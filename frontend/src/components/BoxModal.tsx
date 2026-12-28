@@ -3,11 +3,12 @@ import { api } from "../api";
 import {
   BORDER_CODES,
   MATERIALS,
+  normalizeBorderCodeHu,
   SHELF_SIDES,
   SIZE_CATEGORIES,
   SYMMETRY_PATTERNS,
 } from "../types";
-import type { BoxItem } from "../types";
+import type { BoxItem, DetectedBoxContents } from "../types";
 import Icon from "./Icon";
 import TagSelector from "./TagSelector";
 
@@ -35,8 +36,13 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
   const [sizeCategory, setSizeCategory] = useState(initialBox?.size_category || "18");
   const [material, setMaterial] = useState((initialBox?.material || "T").toUpperCase());
   const [symmetries, setSymmetries] = useState<string[]>(() => parseList(initialBox?.symmetry));
-  const [borderCodes, setBorderCodes] = useState<string[]>(() => parseList(initialBox?.border_codes));
+  const [borderCodes, setBorderCodes] = useState<string[]>(() =>
+    parseList(initialBox?.border_codes).map(normalizeBorderCodeHu).filter(Boolean),
+  );
   const [themes, setThemes] = useState<string[]>(() => parseList(initialBox?.themes));
+  const [lockSymmetry, setLockSymmetry] = useState<boolean>(Boolean(initialBox?.lock_symmetry));
+  const [lockBorder, setLockBorder] = useState<boolean>(Boolean(initialBox?.lock_border));
+  const [lockThemes, setLockThemes] = useState<boolean>(Boolean(initialBox?.lock_themes));
   const [shelfSide, setShelfSide] = useState(initialBox?.shelf_side ?? "");
   const [shelfRow, setShelfRow] = useState(
     initialBox?.shelf_row !== null && initialBox?.shelf_row !== undefined
@@ -47,6 +53,8 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
   const [notes, setNotes] = useState(initialBox?.notes ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [detected, setDetected] = useState<DetectedBoxContents | null>(null);
+  const [detectedCount, setDetectedCount] = useState(0);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -55,6 +63,35 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    if (mode !== "edit" || !initialBox?.code) return;
+    let active = true;
+    api
+      .getBoxSummary(initialBox.code)
+      .then((res) => {
+        if (!active) return;
+        setDetectedCount(res.napkin_count);
+        setDetected(res.detected_contents ?? null);
+      })
+      .catch(() => {
+        // ignore transient errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, initialBox?.code]);
+
+  const applyDetectedContents = () => {
+    if (!detected) return;
+    if (detected.size_categories.length > 0) setSizeCategory(detected.size_categories[0]);
+    if (detected.materials.length > 0) setMaterial(detected.materials[0].toUpperCase());
+    if (detected.symmetries.length > 0) setSymmetries(detected.symmetries);
+    if (detected.border_codes.length > 0) {
+      setBorderCodes(detected.border_codes.map(normalizeBorderCodeHu).filter(Boolean));
+    }
+    if (detected.tags.length > 0) setThemes(detected.tags);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,6 +110,9 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
       symmetry: symmetries.join(", "),
       border_codes: borderCodes.join(", "),
       themes: themes.join(", "),
+      lock_symmetry: lockSymmetry,
+      lock_border: lockBorder,
+      lock_themes: lockThemes,
       shelf_side: shelfSide,
       shelf_row: Number.isNaN(parsedRow as number) ? null : parsedRow,
       shelf_depth: shelfDepth.trim(),
@@ -89,6 +129,16 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
       setBusy(false);
     }
   };
+
+  const detectedLineParts = detected
+    ? [
+        detected.size_categories.length > 0 ? `Méret: ${detected.size_categories.join(", ")}` : "",
+        detected.materials.length > 0 ? `Anyag: ${detected.materials.join(", ")}` : "",
+        detected.symmetries.length > 0 ? `Mátrix: ${detected.symmetries.join(", ")}` : "",
+        detected.border_codes.length > 0 ? `Szél: ${detected.border_codes.join(", ")}` : "",
+        detected.tags.length > 0 ? `Címkék: ${detected.tags.slice(0, 5).join(", ")}` : "",
+      ].filter(Boolean)
+    : [];
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -112,6 +162,27 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
         <form onSubmit={(e) => void handleSubmit(e)} style={{ display: "contents" }}>
           <div className="modal-body">
             {error && <div className="error-line">{error}</div>}
+
+            {mode === "edit" && detected && detectedCount > 0 && detectedLineParts.length > 0 && (
+              <div className="detected-contents-banner">
+                <div className="detected-contents-text">
+                  <span className="detected-contents-title">
+                    Dobozban található ({detectedCount} db):
+                  </span>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    {detectedLineParts.join(" · ")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-tonal"
+                  onClick={applyDetectedContents}
+                >
+                  <Icon name="auto_awesome" size={15} />
+                  Kitöltés a doboz tartalmából
+                </button>
+              </div>
+            )}
 
             <div className="field">
               <label className="field-label" htmlFor="box-code-input">
@@ -162,7 +233,23 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
             </div>
 
             <div className="field">
-              <span className="field-label">Mátrix (több választható)</span>
+              <div className="field-row">
+                <span className="field-label">Mátrix</span>
+                <button
+                  type="button"
+                  className={`lock-toggle-btn${lockSymmetry ? " active" : ""}`}
+                  title={
+                    lockSymmetry
+                      ? "Zárolva: csak a kijelölt mátrixú szalvéták tehetők bele"
+                      : "Nincs zárolva: kattints a mátrix zárolásához"
+                  }
+                  aria-label="Mátrix zárolása"
+                  aria-pressed={lockSymmetry}
+                  onClick={() => setLockSymmetry((v) => !v)}
+                >
+                  <Icon name={lockSymmetry ? "lock" : "lock_open"} size={15} />
+                </button>
+              </div>
               <div className="chip-group">
                 {SYMMETRY_PATTERNS.map((pat) => (
                   <button
@@ -178,7 +265,23 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
             </div>
 
             <div className="field">
-              <span className="field-label">Szél / sarok (több választható)</span>
+              <div className="field-row">
+                <span className="field-label">Szél / sarok</span>
+                <button
+                  type="button"
+                  className={`lock-toggle-btn${lockBorder ? " active" : ""}`}
+                  title={
+                    lockBorder
+                      ? "Zárolva: csak a kijelölt szél/sarok kódú szalvéták tehetők bele"
+                      : "Nincs zárolva: kattints a szél/sarok zárolásához"
+                  }
+                  aria-label="Szél / sarok zárolása"
+                  aria-pressed={lockBorder}
+                  onClick={() => setLockBorder((v) => !v)}
+                >
+                  <Icon name={lockBorder ? "lock" : "lock_open"} size={15} />
+                </button>
+              </div>
               <div className="chip-group">
                 {BORDER_CODES.map((bc) => (
                   <button
@@ -194,7 +297,23 @@ export default function BoxModal({ mode, initialBox, onClose, onSaved }: BoxModa
             </div>
 
             <div className="field">
-              <span className="field-label">Témák (címkék)</span>
+              <div className="field-row">
+                <span className="field-label">Témák (címkék)</span>
+                <button
+                  type="button"
+                  className={`lock-toggle-btn${lockThemes ? " active" : ""}`}
+                  title={
+                    lockThemes
+                      ? "Zárolva: csak legalább egy egyező témájú szalvéta tehető bele"
+                      : "Nincs zárolva: kattints a témák zárolásához"
+                  }
+                  aria-label="Témák zárolása"
+                  aria-pressed={lockThemes}
+                  onClick={() => setLockThemes((v) => !v)}
+                >
+                  <Icon name={lockThemes ? "lock" : "lock_open"} size={15} />
+                </button>
+              </div>
               <TagSelector selected={themes} onChange={setThemes} />
             </div>
 

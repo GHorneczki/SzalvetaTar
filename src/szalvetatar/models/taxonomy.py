@@ -63,10 +63,10 @@ class BorderCode(str, Enum):
     VNT = "VNT"
     NVT = "NVT"
     NNT = "NNT"
-    VV_EMPTY = "VVÆ"
-    VN_EMPTY = "VNÆ"
-    NV_EMPTY = "NVÆ"
-    NN_EMPTY = "NNÆ"
+    VV_EMPTY = "VV∅"
+    VN_EMPTY = "VN∅"
+    NV_EMPTY = "NV∅"
+    NN_EMPTY = "NN∅"
 
 
 _BORDER_CODE_ALIASES: dict[str, BorderCode] = {
@@ -74,12 +74,16 @@ _BORDER_CODE_ALIASES: dict[str, BorderCode] = {
     "VNT": BorderCode.VNT,
     "NVT": BorderCode.NVT,
     "NNT": BorderCode.NNT,
+    "VV∅": BorderCode.VV_EMPTY,
     "VVÆ": BorderCode.VV_EMPTY,
     "VVS": BorderCode.VV_EMPTY,
+    "VN∅": BorderCode.VN_EMPTY,
     "VNÆ": BorderCode.VN_EMPTY,
     "VNS": BorderCode.VN_EMPTY,
+    "NV∅": BorderCode.NV_EMPTY,
     "NVÆ": BorderCode.NV_EMPTY,
     "NVS": BorderCode.NV_EMPTY,
+    "NN∅": BorderCode.NN_EMPTY,
     "NNÆ": BorderCode.NN_EMPTY,
     "NNS": BorderCode.NN_EMPTY,
     "EGYSZÍNŰ": BorderCode.NN_EMPTY,
@@ -88,7 +92,7 @@ _BORDER_CODE_ALIASES: dict[str, BorderCode] = {
 
 
 def normalize_border_code(raw: str) -> BorderCode:
-    """Normalize a border/corner/center shorthand (e.g. 'NVS', 'NVÆ', 'egyszínű')."""
+    """Normalize a border/corner/center shorthand (e.g. 'NVS', 'NV∅', 'NVÆ', 'egyszínű')."""
     cleaned = raw.strip().upper()
     if cleaned in _BORDER_CODE_ALIASES:
         return _BORDER_CODE_ALIASES[cleaned]

@@ -168,12 +168,23 @@ export interface BoxItem {
   symmetry: string;
   border_codes: string;
   themes: string;
+  lock_symmetry?: boolean;
+  lock_border?: boolean;
+  lock_themes?: boolean;
   legacy_count: number;
   scanned_count: number;
   is_empty: boolean;
   notes: string;
   score?: number;
   match_reasons?: string[];
+}
+
+export interface DetectedBoxContents {
+  size_categories: string[];
+  materials: string[];
+  symmetries: string[];
+  border_codes: string[];
+  tags: string[];
 }
 
 export interface BoxThemeCount {
@@ -186,6 +197,15 @@ export interface BoxSummary {
   napkin_count: number;
   theme_counts: BoxThemeCount[];
   untagged_count: number;
+  detected_contents?: DetectedBoxContents;
+}
+
+export interface NapkinBoxCandidateAttrs {
+  size_category: string;
+  material: string;
+  symmetry: string;
+  border_code: string;
+  tags: string[];
 }
 
 export interface BoxEvent {
@@ -268,10 +288,10 @@ export const BORDER_CODES = [
   "VNT",
   "NVT",
   "NNT",
-  "VVÆ",
-  "VNÆ",
-  "NVÆ",
-  "NNÆ",
+  "VV∅",
+  "VN∅",
+  "NV∅",
+  "NN∅",
 ] as const;
 
 export const SHELF_SIDES = ["Bal oldali polc", "Jobb oldali polc"] as const;
@@ -281,7 +301,73 @@ export function borderCodeFromFlags(
   hasCorner: boolean,
   hasCenter: boolean,
 ): string {
-  return `${hasEdge ? "V" : "N"}${hasCorner ? "V" : "N"}${hasCenter ? "T" : "Æ"}`;
+  return `${hasEdge ? "V" : "N"}${hasCorner ? "V" : "N"}${hasCenter ? "T" : "∅"}`;
+}
+
+export function normalizeBorderCodeHu(code: string): string {
+  const c = (code || "").trim().toUpperCase();
+  if (!c) return "";
+  if (c === "EGYSZÍNŰ" || c === "EGYSZINU") return "NN∅";
+  return c.replace(/[ÆS]$/, "∅");
+}
+
+function foldHuKey(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function splitBoxTokens(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,;|]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function checkBoxCompatibility(
+  box: BoxItem,
+  attrs: NapkinBoxCandidateAttrs,
+): { compatible: boolean; reason?: string } {
+  const boxSize = (box.size_category || "").trim();
+  if (boxSize && attrs.size_category.trim().toLowerCase() !== boxSize.toLowerCase()) {
+    return { compatible: false, reason: `Méret: ${boxSize}` };
+  }
+
+  const boxMat = (box.material || "").trim().toUpperCase();
+  if (boxMat && attrs.material.trim().toUpperCase() !== boxMat) {
+    return { compatible: false, reason: `Anyag: ${boxMat}` };
+  }
+
+  if (box.lock_symmetry) {
+    const allowedSyms = splitBoxTokens(box.symmetry).map(foldHuKey);
+    const napSym = foldHuKey(attrs.symmetry || "");
+    if (allowedSyms.length > 0 && !allowedSyms.includes(napSym)) {
+      return { compatible: false, reason: `Mátrix: ${box.symmetry}` };
+    }
+  }
+
+  if (box.lock_border) {
+    const allowedBorders = splitBoxTokens(box.border_codes).map((b) =>
+      foldHuKey(normalizeBorderCodeHu(b)),
+    );
+    const napBorder = foldHuKey(normalizeBorderCodeHu(attrs.border_code || ""));
+    if (allowedBorders.length > 0 && !allowedBorders.includes(napBorder)) {
+      return { compatible: false, reason: `Szél: ${box.border_codes.replace(/Æ/g, "∅")}` };
+    }
+  }
+
+  if (box.lock_themes) {
+    const allowedThemes = splitBoxTokens(box.themes).map(foldHuKey);
+    const napTags = new Set(attrs.tags.map(foldHuKey).filter(Boolean));
+    if (allowedThemes.length > 0 && !allowedThemes.some((t) => napTags.has(t))) {
+      return { compatible: false, reason: `Téma: ${box.themes}` };
+    }
+  }
+
+  return { compatible: true };
 }
 
 export function borderFlagsFromCode(code: string): {
