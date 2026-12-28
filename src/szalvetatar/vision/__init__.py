@@ -11,6 +11,11 @@ from szalvetatar.vision.classifier import (
     NapkinClassifier,
     SuggestedTag,
 )
+from szalvetatar.vision.dedup import (
+    compute_rotation_hashes,
+    min_hamming_distances_u64,
+    structural_similarity_4rot,
+)
 from szalvetatar.vision.detector import detect_napkin, detect_napkin_with_mask
 from szalvetatar.vision.live_crop import LiveCropSnapshot, LiveCropTracker
 from szalvetatar.vision.pipeline import VisionPipeline
@@ -35,15 +40,18 @@ __all__ = [
     "build_charuco_board",
     "calibrate_camera_intrinsics",
     "calibrate_session",
+    "compute_rotation_hashes",
     "crop_and_deskew_napkin",
     "detect_black_mat_roi",
     "detect_charuco",
     "detect_napkin",
     "detect_napkin_with_mask",
     "expand_quad",
+    "min_hamming_distances_u64",
     "order_quad_points",
     "rectify_board",
     "rotate_90",
     "scale_homography_for_resolution",
+    "structural_similarity_4rot",
     "undistort_image",
 ]

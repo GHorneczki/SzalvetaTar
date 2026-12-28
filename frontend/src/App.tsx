@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import BoxesView from "./components/BoxesView";
 import CatalogView from "./components/CatalogView";
+import Icon from "./components/Icon";
 import ScanWorkspace from "./components/ScanWorkspace";
 import type { AppTab, ScannerStatus } from "./types";
 
@@ -13,7 +14,6 @@ export default function App() {
     calibrated: false,
     has_empty_mat_reference: false,
   });
-  const [resetSignal, setResetSignal] = useState(0);
   const [catalogBoxFilter, setCatalogBoxFilter] = useState<string>("");
 
   const refreshStatus = useCallback(async () => {
@@ -50,6 +50,7 @@ export default function App() {
             className={`tab-btn${tab === "scan" ? " active" : ""}`}
             onClick={() => setTab("scan")}
           >
+            <Icon name="photo_camera" size={18} />
             Szkennelés
           </button>
           <button
@@ -57,6 +58,7 @@ export default function App() {
             className={`tab-btn${tab === "catalog" ? " active" : ""}`}
             onClick={() => setTab("catalog")}
           >
+            <Icon name="image" size={18} />
             Katalógus
           </button>
           <button
@@ -64,38 +66,32 @@ export default function App() {
             className={`tab-btn${tab === "boxes" ? " active" : ""}`}
             onClick={() => setTab("boxes")}
           >
+            <Icon name="inventory_2" size={18} />
             Dobozok
           </button>
         </nav>
 
         <div className="topbar-right">
-          {tab === "scan" && (
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              Újrakalibrálás
-            </button>
+          {status.online && status.camera_open ? (
+            <span className="status-badge ok" title="A kamera készen áll">
+              <Icon name="videocam" size={15} />
+              Kamera kész
+            </span>
+          ) : (
+            <span className="status-badge" title="A kamera jelenleg nem elérhető">
+              <Icon name="videocam_off" size={15} />
+              Nem elérhető
+            </span>
           )}
-          <span className="status-pill" title={status.online ? "Kamera ügynök online" : "Kamera ügynök offline"}>
-            <span className={`status-dot ${status.online ? "online" : "offline"}`} />
-            {status.online
-              ? status.camera_open
-                ? "Kamera kész"
-                : "Agent online"
-              : "Kamera offline"}
-          </span>
         </div>
       </header>
 
-      {tab === "scan" && (
-        <ScanWorkspace
-          status={status}
-          onRefreshStatus={refreshStatus}
-          resetSignal={resetSignal}
-        />
-      )}
+      <ScanWorkspace
+        isActive={tab === "scan"}
+        status={status}
+        onRefreshStatus={refreshStatus}
+      />
+
       {tab === "catalog" && (
         <CatalogView
           initialBoxFilter={catalogBoxFilter}

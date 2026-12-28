@@ -200,6 +200,7 @@ class CatalogRepository:
         legacy_count: int | None = None,
         is_empty: bool | None = None,
         notes: str | None = None,
+        create_only: bool = False,
     ) -> dict[str, Any]:
         cleaned_code = code.strip()
         if not cleaned_code:
@@ -211,6 +212,8 @@ class CatalogRepository:
             existing = conn.execute(
                 "SELECT * FROM boxes WHERE code = ?", (cleaned_code,)
             ).fetchone()
+            if existing is not None and create_only:
+                raise FileExistsError(f"A(z) {cleaned_code}. doboz már létezik.")
             if existing is None:
                 conn.execute(
                     """
@@ -308,6 +311,10 @@ class CatalogRepository:
         q: str | None = None,
         shelf_side: str | None = None,
         size_category: str | None = None,
+        material: str | None = None,
+        symmetry: str | None = None,
+        border_code: str | None = None,
+        themes: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -324,6 +331,9 @@ class CatalogRepository:
         if size_category and size_category.strip():
             clauses.append("b.size_category = ?")
             params.append(size_category.strip())
+        if material and material.strip():
+            clauses.append("UPPER(b.material) = ?")
+            params.append(material.strip().upper())
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
@@ -336,7 +346,47 @@ class CatalogRepository:
         """
         with self.db.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [_row_to_box(r) for r in rows]
+        items = [_row_to_box(r) for r in rows]
+
+        req_syms = _split_tokens(symmetry)
+        req_borders = {
+            normalize_tag_key(_try_normalize_border(tok))
+            for tok in _split_display_tokens(border_code)
+            if tok.strip()
+        }
+        req_themes = _split_tokens(themes)
+
+        if req_syms or req_borders or req_themes:
+            filtered: list[dict[str, Any]] = []
+            for box in items:
+                if req_syms and not (req_syms & _split_tokens(box.get("symmetry"))):
+                    continue
+                if req_borders:
+                    box_borders = {
+                        normalize_tag_key(_try_normalize_border(tok))
+                        for tok in _split_display_tokens(box.get("border_codes"))
+                        if tok.strip()
+                    }
+                    if not (req_borders & box_borders):
+                        continue
+                if req_themes and not req_themes.issubset(_split_tokens(box.get("themes"))):
+                    continue
+                filtered.append(box)
+            items = filtered
+
+        return items
+
+    def get_last_used_box_code(self) -> str | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT box_code FROM napkins
+                WHERE box_code IS NOT NULL AND box_code != ''
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            return str(row["box_code"]) if row and row["box_code"] else None
 
     def suggest_boxes(
         self,
@@ -945,6 +995,95 @@ class CatalogRepository:
                 FROM napkins n
                 LEFT JOIN napkin_embeddings e ON e.napkin_id = n.id
                 WHERE e.napkin_id IS NULL
+                ORDER BY n.id DESC
+                LIMIT ?
+                """,
+                (max(1, limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Perceptual duplicate detection hashes (10k+ fast scan)
+    # ------------------------------------------------------------------
+
+    def upsert_hashes(
+        self,
+        napkin_id: int,
+        p_hashes: list[int],
+        c_hashes: list[int],
+    ) -> None:
+        if len(p_hashes) != 4 or len(c_hashes) != 4:
+            raise ValueError("Pontos 4 forgatott pHash és cHash érték szükséges.")
+        p_payload = json.dumps([str(int(v) & 0xFFFFFFFFFFFFFFFF) for v in p_hashes])
+        c_payload = json.dumps([str(int(v) & 0xFFFFFFFFFFFFFFFF) for v in c_hashes])
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO napkin_hashes (napkin_id, p_hashes_json, c_hashes_json, updated_at)
+                VALUES (?, ?, ?, datetime('now'))
+                ON CONFLICT(napkin_id) DO UPDATE SET
+                    p_hashes_json = excluded.p_hashes_json,
+                    c_hashes_json = excluded.c_hashes_json,
+                    updated_at = datetime('now')
+                """,
+                (napkin_id, p_payload, c_payload),
+            )
+
+    def list_hashes_with_metadata(self) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    h.napkin_id,
+                    h.p_hashes_json,
+                    h.c_hashes_json,
+                    n.name,
+                    n.box_code,
+                    n.size_category,
+                    n.width_mm,
+                    n.height_mm,
+                    n.shape,
+                    n.thumbnail_path,
+                    n.cropped_path
+                FROM napkin_hashes h
+                JOIN napkins n ON n.id = h.napkin_id
+                """
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                p_list = [int(v) & 0xFFFFFFFFFFFFFFFF for v in json.loads(r["p_hashes_json"])]
+                c_list = [int(v) & 0xFFFFFFFFFFFFFFFF for v in json.loads(r["c_hashes_json"])]
+            except Exception:
+                continue
+            if len(p_list) != 4 or len(c_list) != 4:
+                continue
+            results.append(
+                {
+                    "napkin_id": int(r["napkin_id"]),
+                    "p_hashes": p_list,
+                    "c_hashes": c_list,
+                    "name": str(r["name"] or ""),
+                    "box_code": r["box_code"],
+                    "size_category": str(r["size_category"] or ""),
+                    "width_mm": float(r["width_mm"]),
+                    "height_mm": float(r["height_mm"]),
+                    "shape": str(r["shape"] or "szögletes"),
+                    "thumbnail_path": str(r["thumbnail_path"] or ""),
+                    "cropped_path": str(r["cropped_path"] or ""),
+                }
+            )
+        return results
+
+    def list_napkin_ids_missing_hashes(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT n.id, n.cropped_path, n.shape
+                FROM napkins n
+                LEFT JOIN napkin_hashes h ON h.napkin_id = n.id
+                WHERE h.napkin_id IS NULL
                 ORDER BY n.id DESC
                 LIMIT ?
                 """,

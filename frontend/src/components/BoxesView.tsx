@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import {
+  BORDER_CODES,
+  MATERIALS,
+  SHELF_SIDES,
+  SIZE_CATEGORIES,
+  SYMMETRY_PATTERNS,
+} from "../types";
 import type { BoxItem } from "../types";
+import BoxModal from "./BoxModal";
+import Icon from "./Icon";
+import { BoxTableSkeleton } from "./Skeleton";
+import TagSelector from "./TagSelector";
 
 interface BoxesViewProps {
   onOpenBox: (boxCode: string) => void;
@@ -8,228 +19,310 @@ interface BoxesViewProps {
 
 export default function BoxesView({ onOpenBox }: BoxesViewProps) {
   const [boxes, setBoxes] = useState<BoxItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [showFilters, setShowFilters] = useState(true);
+
   const [q, setQ] = useState("");
   const [shelfSide, setShelfSide] = useState("");
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [sizeCategory, setSizeCategory] = useState("");
+  const [material, setMaterial] = useState("");
+  const [symmetry, setSymmetry] = useState("");
+  const [borderCode, setBorderCode] = useState("");
+  const [themeTags, setThemeTags] = useState<string[]>([]);
 
-  const [editing, setEditing] = useState<Partial<BoxItem> & { code: string } | null>(null);
+  const [modalState, setModalState] = useState<{
+    mode: "create" | "edit";
+    box?: BoxItem;
+  } | null>(null);
 
   const load = useCallback(async () => {
-    const res = await api.listBoxes({ q, shelf_side: shelfSide });
-    setBoxes(res.items);
-  }, [q, shelfSide]);
+    setLoading(true);
+    setError("");
+    try {
+      const res = await api.listBoxes({
+        q,
+        shelf_side: shelfSide,
+        size_category: sizeCategory,
+        material,
+        symmetry,
+        border_code: borderCode,
+        themes: themeTags.join(","),
+      });
+      setBoxes(res.items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Betöltési hiba.");
+    } finally {
+      setLoading(false);
+    }
+  }, [q, shelfSide, sizeCategory, material, symmetry, borderCode, themeTags]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 150);
     return () => window.clearTimeout(t);
   }, [load]);
 
-  const handleImportExcel = async (file: File) => {
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      const res = await api.importBoxesExcel(file);
-      setMessage(`Importálva: ${res.boxes_imported} doboz, ${res.tags_imported} címke.`);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Excel import hiba.");
-    } finally {
-      setBusy(false);
-    }
+  const clearFilters = () => {
+    setQ("");
+    setShelfSide("");
+    setSizeCategory("");
+    setMaterial("");
+    setSymmetry("");
+    setBorderCode("");
+    setThemeTags([]);
   };
 
-  const handleSaveBox = async () => {
-    if (!editing || !editing.code.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      await api.upsertBox(editing);
-      setEditing(null);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Mentési hiba.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const hasActiveFilters = Boolean(
+    q.trim() || shelfSide || sizeCategory || material || symmetry || borderCode || themeTags.length > 0,
+  );
 
   return (
     <main className="page-scroll">
       <div className="toolbar">
-        <input
-          className="input"
-          style={{ maxWidth: 240 }}
-          placeholder="Doboz keresése (kód, téma, méret)..."
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-        <div className="chip-group">
-          {["", "Bal oldali polc", "Jobb oldali polc"].map((side) => (
-            <button
-              key={side || "all"}
-              type="button"
-              className={`chip${shelfSide === side ? " active" : ""}`}
-              onClick={() => setShelfSide(side)}
-            >
-              {side || "Minden polc"}
-            </button>
-          ))}
+        <div className="input-with-icon" style={{ flex: "1 1 220px", maxWidth: 320 }}>
+          <Icon name="search" size={16} />
+          <input
+            className="input"
+            placeholder="Doboz keresése (kód, téma, méret)..."
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
         </div>
-        <div style={{ flex: 1 }} />
-        <span className="muted tabular">{boxes.length} doboz</span>
         <button
           type="button"
-          className="btn btn-sm"
-          onClick={() =>
-            setEditing({
-              code: "",
-              shelf_side: "Jobb oldali polc",
-              shelf_row: 1,
-              shelf_depth: "",
-              size_category: "18",
-              material: "T",
-              symmetry: "",
-              border_codes: "",
-              themes: "",
-            })
-          }
+          className={`btn btn-sm${showFilters ? " btn-tonal" : ""}`}
+          onClick={() => setShowFilters((s) => !s)}
         >
-          + Új doboz
+          <Icon name="filter_list" size={16} />
+          Szűrők
         </button>
-        <label className="btn btn-sm" style={{ cursor: busy ? "not-allowed" : "pointer" }}>
-          Excel importálás
-          <input
-            type="file"
-            accept=".xlsx"
-            hidden
-            disabled={busy}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleImportExcel(f);
-              e.target.value = "";
-            }}
-          />
-        </label>
+        {hasActiveFilters && (
+          <button type="button" className="btn btn-sm btn-ghost" onClick={clearFilters}>
+            <Icon name="close" size={15} />
+            Törlés
+          </button>
+        )}
+        <div style={{ flex: 1 }} />
+        <span className="muted tabular" style={{ fontSize: 13 }}>{boxes.length} doboz</span>
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          onClick={() => setModalState({ mode: "create" })}
+        >
+          <Icon name="add" size={16} />
+          Új doboz
+        </button>
       </div>
+
+      {showFilters && (
+        <div className="filter-panel">
+          <div className="field-row" style={{ flexWrap: "wrap", gap: 14, alignItems: "flex-start" }}>
+            <div className="field" style={{ minWidth: 200 }}>
+              <span className="field-label">Polc</span>
+              <div className="chip-group">
+                <button
+                  type="button"
+                  className={`chip${shelfSide === "" ? " active" : ""}`}
+                  onClick={() => setShelfSide("")}
+                >
+                  Minden polc
+                </button>
+                {SHELF_SIDES.map((side) => (
+                  <button
+                    key={side}
+                    type="button"
+                    className={`chip${shelfSide === side ? " active" : ""}`}
+                    onClick={() => setShelfSide(shelfSide === side ? "" : side)}
+                  >
+                    {side}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field" style={{ minWidth: 200 }}>
+              <span className="field-label">Alapanyag</span>
+              <div className="chip-group">
+                <button
+                  type="button"
+                  className={`chip${material === "" ? " active" : ""}`}
+                  onClick={() => setMaterial("")}
+                >
+                  Mind
+                </button>
+                {MATERIALS.map((m) => (
+                  <button
+                    key={m.code}
+                    type="button"
+                    className={`chip${material === m.code ? " active" : ""}`}
+                    onClick={() => setMaterial(material === m.code ? "" : m.code)}
+                  >
+                    {m.code} · {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Méret</span>
+            <div className="chip-group">
+              <button
+                type="button"
+                className={`chip${sizeCategory === "" ? " active" : ""}`}
+                onClick={() => setSizeCategory("")}
+              >
+                Mind
+              </button>
+              {SIZE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`chip${sizeCategory === cat ? " active" : ""}`}
+                  onClick={() => setSizeCategory(sizeCategory === cat ? "" : cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Mátrix</span>
+            <div className="chip-group">
+              <button
+                type="button"
+                className={`chip${symmetry === "" ? " active" : ""}`}
+                onClick={() => setSymmetry("")}
+              >
+                Mind
+              </button>
+              {SYMMETRY_PATTERNS.map((pat) => (
+                <button
+                  key={pat}
+                  type="button"
+                  className={`chip${symmetry === pat ? " active" : ""}`}
+                  onClick={() => setSymmetry(symmetry === pat ? "" : pat)}
+                >
+                  {pat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Szél / sarok</span>
+            <div className="chip-group">
+              <button
+                type="button"
+                className={`chip${borderCode === "" ? " active" : ""}`}
+                onClick={() => setBorderCode("")}
+              >
+                Mind
+              </button>
+              {BORDER_CODES.map((bc) => (
+                <button
+                  key={bc}
+                  type="button"
+                  className={`chip${borderCode === bc ? " active" : ""}`}
+                  onClick={() => setBorderCode(borderCode === bc ? "" : bc)}
+                >
+                  {bc}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Téma szűrő</span>
+            <TagSelector selected={themeTags} onChange={setThemeTags} />
+          </div>
+        </div>
+      )}
 
       {error && <div className="error-line">{error}</div>}
-      {message && (
-        <div className="muted" style={{ color: "var(--ok)", fontWeight: 500 }}>
-          {message}
-        </div>
-      )}
 
-      {editing && (
-        <div className="toolbar" style={{ flexWrap: "wrap", gap: 8 }}>
-          <input
-            className="input tabular"
-            style={{ width: 80 }}
-            placeholder="Kód"
-            value={editing.code}
-            onChange={(e) => setEditing({ ...editing, code: e.target.value })}
-          />
-          <input
-            className="input"
-            style={{ width: 90 }}
-            placeholder="Méret"
-            value={editing.size_category ?? ""}
-            onChange={(e) => setEditing({ ...editing, size_category: e.target.value })}
-          />
-          <input
-            className="input"
-            style={{ width: 58 }}
-            placeholder="T/N/R"
-            value={editing.material ?? ""}
-            onChange={(e) => setEditing({ ...editing, material: e.target.value })}
-          />
-          <input
-            className="input"
-            style={{ width: 120 }}
-            placeholder="Mátrix"
-            value={editing.symmetry ?? ""}
-            onChange={(e) => setEditing({ ...editing, symmetry: e.target.value })}
-          />
-          <input
-            className="input"
-            style={{ width: 120 }}
-            placeholder="Szél/sarok"
-            value={editing.border_codes ?? ""}
-            onChange={(e) => setEditing({ ...editing, border_codes: e.target.value })}
-          />
-          <input
-            className="input"
-            style={{ minWidth: 160, flex: 1 }}
-            placeholder="Témák"
-            value={editing.themes ?? ""}
-            onChange={(e) => setEditing({ ...editing, themes: e.target.value })}
-          />
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void handleSaveBox()}>
-            Mentés
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => setEditing(null)}>
-            Mégse
-          </button>
-        </div>
-      )}
-
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Kód</th>
-              <th>Polc</th>
-              <th>Méret / Anyag</th>
-              <th>Mátrix / Szél</th>
-              <th>Témák</th>
-              <th>Szkennelt / Excel</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {boxes.map((b) => (
-              <tr key={b.code}>
-                <td className="tabular" style={{ fontWeight: 600 }}>
-                  {b.code}
-                </td>
-                <td>
-                  {[b.shelf_side, b.shelf_row ? `${b.shelf_row}. sor` : "", b.shelf_depth]
-                    .filter(Boolean)
-                    .join(" · ") || "—"}
-                </td>
-                <td>
-                  {b.size_category || "—"} {b.material}
-                </td>
-                <td>
-                  {[b.symmetry, b.border_codes].filter(Boolean).join(" · ") || "—"}
-                </td>
-                <td style={{ maxWidth: 280 }}>{b.themes || (b.is_empty ? "üres" : "—")}</td>
-                <td className="tabular">
-                  {b.scanned_count} / {b.legacy_count}
-                </td>
-                <td style={{ whiteSpace: "nowrap" }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => onOpenBox(b.code)}
-                  >
-                    Megnyitás
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => setEditing(b)}
-                  >
-                    Szerkesztés
-                  </button>
-                </td>
+      {loading && boxes.length === 0 ? (
+        <BoxTableSkeleton rows={8} />
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kód</th>
+                <th>Polc</th>
+                <th>Méret / Anyag</th>
+                <th>Mátrix / Szél</th>
+                <th>Témák</th>
+                <th>Darab</th>
+                <th style={{ width: 92 }} />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {boxes.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="muted" style={{ textAlign: "center", padding: 28 }}>
+                    Nincs találat a megadott szűrőkre.
+                  </td>
+                </tr>
+              ) : (
+                boxes.map((b) => (
+                  <tr key={b.code}>
+                    <td className="tabular" style={{ fontWeight: 600 }}>
+                      #{b.code}
+                    </td>
+                    <td>
+                      {[b.shelf_side, b.shelf_row ? `${b.shelf_row}. sor` : "", b.shelf_depth]
+                        .filter(Boolean)
+                        .join(" · ") || "—"}
+                    </td>
+                    <td>
+                      {b.size_category || "—"} {b.material}
+                    </td>
+                    <td>{[b.symmetry, b.border_codes].filter(Boolean).join(" · ") || "—"}</td>
+                    <td style={{ maxWidth: 280 }}>
+                      {b.themes || (b.is_empty ? "üres" : "—")}
+                    </td>
+                    <td className="tabular">{b.scanned_count}</td>
+                    <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Doboz megnyitása a katalógusban"
+                        aria-label={`#${b.code} megnyitása`}
+                        onClick={() => onOpenBox(b.code)}
+                      >
+                        <Icon name="open_in_new" size={18} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Doboz szerkesztése"
+                        aria-label={`#${b.code} szerkesztése`}
+                        onClick={() => setModalState({ mode: "edit", box: b })}
+                      >
+                        <Icon name="edit" size={18} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {modalState && (
+        <BoxModal
+          mode={modalState.mode}
+          initialBox={modalState.box}
+          onClose={() => setModalState(null)}
+          onSaved={() => {
+            setModalState(null);
+            void load();
+          }}
+        />
+      )}
     </main>
   );
 }

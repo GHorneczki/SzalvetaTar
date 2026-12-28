@@ -93,6 +93,8 @@ class SessionCalibration:
     legacy_pattern_used: bool = False
     intrinsics: CameraIntrinsics | None = None
     mat_roi_mm: tuple[float, float, float, float] | None = None
+    calibrated_at: float | None = None
+    scans_since_calibration: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +110,8 @@ class SessionCalibration:
             "legacy_pattern_used": bool(self.legacy_pattern_used),
             "intrinsics": self.intrinsics.to_dict() if self.intrinsics is not None else None,
             "mat_roi_mm": list(self.mat_roi_mm) if self.mat_roi_mm is not None else None,
+            "calibrated_at": float(self.calibrated_at) if self.calibrated_at is not None else None,
+            "scans_since_calibration": int(self.scans_since_calibration),
         }
 
     @classmethod
@@ -119,6 +123,7 @@ class SessionCalibration:
             else None
         )
         raw_intrinsics = data.get("intrinsics")
+        raw_cal_at = data.get("calibrated_at")
         return cls(
             board_spec=CharucoBoardSpec.from_dict(data["board_spec"]),
             image_size=(int(data["image_size"][0]), int(data["image_size"][1])),
@@ -132,6 +137,8 @@ class SessionCalibration:
                 CameraIntrinsics.from_dict(raw_intrinsics) if raw_intrinsics is not None else None
             ),
             mat_roi_mm=mat_roi,
+            calibrated_at=float(raw_cal_at) if raw_cal_at is not None else None,
+            scans_since_calibration=int(data.get("scans_since_calibration", 0)),
         )
 
     def save(self, path: str | Path) -> Path:
@@ -145,8 +152,12 @@ class SessionCalibration:
 
     @classmethod
     def load(cls, path: str | Path) -> SessionCalibration:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls.from_dict(data)
+        p = Path(path)
+        data = json.loads(p.read_text(encoding="utf-8"))
+        cal = cls.from_dict(data)
+        if cal.calibrated_at is None:
+            cal.calibrated_at = p.stat().st_mtime
+        return cal
 
 
 @dataclass

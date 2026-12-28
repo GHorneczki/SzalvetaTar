@@ -7,8 +7,11 @@ import {
   SIZE_CATEGORIES,
   SYMMETRY_PATTERNS,
 } from "../types";
-import type { BoxItem, NapkinItem, QuadNorm, TagSuggestion } from "../types";
+import type { NapkinItem, QuadNorm, TagSuggestion } from "../types";
+import BoxSelector from "./BoxSelector";
+import Icon from "./Icon";
 import MatCropCanvas from "./MatCropCanvas";
+import { DetailFormSkeleton } from "./Skeleton";
 import TagSelector from "./TagSelector";
 
 function foldHu(value: string): string {
@@ -55,7 +58,6 @@ export default function NapkinDetailModal({
   const [boxEventNote, setBoxEventNote] = useState("");
   const [quad, setQuad] = useState<QuadNorm | null>(null);
   const [rotationDeg, setRotationDeg] = useState(0);
-  const [boxSuggestions, setBoxSuggestions] = useState<BoxItem[]>([]);
 
   const isShaped = sizeCategory === "figurás";
   const borderCode = isShaped ? "" : borderCodeFromFlags(hasEdge, hasCorner, hasCenter);
@@ -90,28 +92,6 @@ export default function NapkinDetailModal({
       active = false;
     };
   }, [napkinId]);
-
-  useEffect(() => {
-    if (!item) return;
-    let active = true;
-    api
-      .suggestBoxes({
-        size_category: sizeCategory,
-        material,
-        symmetry: isShaped ? "" : symmetry,
-        border_code: borderCode,
-        tags,
-      })
-      .then((res) => {
-        if (active) setBoxSuggestions(res.items);
-      })
-      .catch(() => {
-        if (active) setBoxSuggestions([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [item, sizeCategory, material, symmetry, borderCode, isShaped, tags]);
 
   const handleSave = async () => {
     if (!item) return;
@@ -217,23 +197,24 @@ export default function NapkinDetailModal({
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <section className="stage-pane">
           <div className="stage-canvas-wrap">
-            {item &&
-              (viewMode === "mat" && item.mat_path && quad ? (
-                <MatCropCanvas
-                  matUrl={`/api/media/${item.mat_path}?t=${cacheBust}`}
-                  quad={quad}
-                  rotationDeg={rotationDeg}
-                  disabled={busy}
-                  onChange={setQuad}
-                  onCommit={(q) => void handleRecrop(q, rotationDeg)}
-                />
-              ) : (
-                <img
-                  className="stage-media"
-                  src={`/api/media/${item.cropped_path}?t=${cacheBust}`}
-                  alt={item.name || "Szalvéta"}
-                />
-              ))}
+            {!item ? (
+              <div className="skeleton-shimmer" style={{ width: "72%", aspectRatio: "1 / 1", borderRadius: 12, opacity: 0.25 }} />
+            ) : viewMode === "mat" && item.mat_path && quad ? (
+              <MatCropCanvas
+                matUrl={`/api/media/${item.mat_path}?t=${cacheBust}`}
+                quad={quad}
+                rotationDeg={rotationDeg}
+                disabled={busy}
+                onChange={setQuad}
+                onCommit={(q) => void handleRecrop(q, rotationDeg)}
+              />
+            ) : (
+              <img
+                className="stage-media"
+                src={`/api/media/${item.cropped_path}?t=${cacheBust}`}
+                alt={item.name || "Szalvéta"}
+              />
+            )}
           </div>
           {item && (
             <div className="stage-bar">
@@ -242,29 +223,35 @@ export default function NapkinDetailModal({
                   <>
                     <button
                       type="button"
-                      className="btn-dark"
+                      className="btn-dark btn-dark-icon"
+                      title="Forgatás balra 90°"
+                      aria-label="Forgatás balra 90°"
                       disabled={busy}
                       onClick={() => void handleRecrop(quad, (rotationDeg + 270) % 360)}
                     >
-                      ↺ 90°
+                      <Icon name="rotate_left" size={18} />
                     </button>
                     <button
                       type="button"
-                      className="btn-dark"
+                      className="btn-dark btn-dark-icon"
+                      title="Forgatás jobbra 90°"
+                      aria-label="Forgatás jobbra 90°"
                       disabled={busy}
                       onClick={() => void handleRecrop(quad, (rotationDeg + 90) % 360)}
                     >
-                      ↻ 90°
+                      <Icon name="rotate_right" size={18} />
                     </button>
                   </>
                 )}
                 <a
-                  className="btn-dark"
+                  className="btn-dark btn-dark-icon"
                   href={`/api/media/${item.cropped_path}`}
                   download={`szalveta_${item.id}.jpg`}
+                  title="Kép letöltése"
+                  aria-label="Kép letöltése"
                   style={{ textDecoration: "none" }}
                 >
-                  Letöltés
+                  <Icon name="download" size={18} />
                 </a>
               </div>
               {item.mat_path && (
@@ -274,6 +261,7 @@ export default function NapkinDetailModal({
                     className={`btn-dark${viewMode === "cropped" ? " active" : ""}`}
                     onClick={() => setViewMode("cropped")}
                   >
+                    <Icon name="image" size={16} />
                     Kivágva
                   </button>
                   <button
@@ -281,6 +269,7 @@ export default function NapkinDetailModal({
                     className={`btn-dark${viewMode === "mat" ? " active" : ""}`}
                     onClick={() => setViewMode("mat")}
                   >
+                    <Icon name="tune" size={16} />
                     Újravágás
                   </button>
                 </div>
@@ -292,26 +281,32 @@ export default function NapkinDetailModal({
         <aside className="side-pane">
           <div className="side-scroll">
             <div className="field-row">
-              <span className="muted tabular">#{napkinId}</span>
-              <div className="chip-group">
+              <span className="code-badge neutral tabular">#{napkinId}</span>
+              <div className="chip-group" style={{ alignItems: "center" }}>
                 {item && (
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-sm btn-tonal"
                     disabled={busy}
                     onClick={() => void handleSuggest()}
                   >
-                    Automatikus javaslat
+                    <Icon name="auto_awesome" size={15} />
+                    Javaslat
                   </button>
                 )}
-                <button type="button" className="btn btn-sm btn-ghost" onClick={onClose}>
-                  Bezárás
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Bezárás"
+                  onClick={onClose}
+                >
+                  <Icon name="close" size={20} />
                 </button>
               </div>
             </div>
             {error && <div className="error-line">{error}</div>}
             {!item ? (
-              <span className="muted">Betöltés...</span>
+              <DetailFormSkeleton />
             ) : (
               <>
                 <div className="field">
@@ -465,37 +460,13 @@ export default function NapkinDetailModal({
                 </div>
 
                 <div className="field">
-                  <div className="field-row">
-                    <span className="field-label">Doboz / Állapot</span>
-                    <button
-                      type="button"
-                      className={`chip${!boxCode ? " active" : ""}`}
-                      style={{ height: 22, fontSize: 11 }}
-                      onClick={() => setBoxCode(null)}
-                    >
-                      Kivétel a dobozból
-                    </button>
-                  </div>
-                  <input
-                    className="input tabular"
-                    placeholder="Dobozkód (üres = kivéve)"
-                    value={boxCode ?? ""}
-                    onChange={(e) => setBoxCode(e.target.value || null)}
+                  <span className="field-label">Doboz / Állapot</span>
+                  <BoxSelector
+                    value={boxCode}
+                    onChange={setBoxCode}
+                    defaultSizeCategory={sizeCategory}
+                    defaultMaterial={material}
                   />
-                  {boxSuggestions.length > 0 && (
-                    <div className="chip-group">
-                      {boxSuggestions.slice(0, 4).map((b) => (
-                        <button
-                          key={b.code}
-                          type="button"
-                          className={`chip${boxCode === b.code ? " active" : ""}`}
-                          onClick={() => setBoxCode(b.code)}
-                        >
-                          {b.code}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   <input
                     className="input"
                     placeholder="Áthelyezés megjegyzése (opcionális)"
@@ -513,10 +484,10 @@ export default function NapkinDetailModal({
                           <span className="tabular">{ev.created_at.slice(0, 16)}</span>
                           {" · "}
                           {ev.event_type === "removed"
-                            ? `Kivéve (${ev.from_box ?? "-"})`
+                            ? `Nincs dobozban (előző: #${ev.from_box ?? "-"})`
                             : ev.event_type === "moved"
-                              ? `${ev.from_box ?? "-"} → ${ev.to_box ?? "-"}`
-                              : `Berakva (${ev.to_box ?? "-"})`}
+                              ? `#${ev.from_box ?? "-"} → #${ev.to_box ?? "-"}`
+                              : `Berakva (#${ev.to_box ?? "-"})`}
                           {ev.note ? ` · ${ev.note}` : ""}
                         </div>
                       ))}
@@ -527,7 +498,13 @@ export default function NapkinDetailModal({
             )}
           </div>
           <div className="side-footer">
-            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void handleDelete()}>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={() => void handleDelete()}
+            >
+              <Icon name="delete" size={16} />
               Törlés
             </button>
             <button
@@ -537,6 +514,7 @@ export default function NapkinDetailModal({
               disabled={busy || !item}
               onClick={() => void handleSave()}
             >
+              <Icon name="check" size={16} />
               {busy ? "Mentés..." : "Mentés"}
             </button>
           </div>

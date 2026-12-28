@@ -33,6 +33,7 @@ from szalvetatar.server.schemas import (
     TagCreateRequest,
 )
 from szalvetatar.storage import (
+    CatalogDedupIndex,
     CatalogRepository,
     CatalogSimilarityIndex,
     Database,
@@ -69,6 +70,8 @@ def create_server_app(
     media = MediaStore(resolved_data)
     classifier = NapkinClassifier()
     similarity = CatalogSimilarityIndex(repo=repo, media=media, classifier=classifier)
+    dedup = CatalogDedupIndex(repo=repo, media=media)
+    dedup.backfill_missing(limit=500)
 
     owns_client = agent_client is None
     client_holder: dict[str, httpx.AsyncClient | None] = {"client": agent_client}
@@ -103,6 +106,7 @@ def create_server_app(
     app.state.media = media
     app.state.classifier = classifier
     app.state.similarity = similarity
+    app.state.dedup = dedup
 
     app.add_middleware(
         CORSMiddleware,
@@ -311,6 +315,29 @@ def create_server_app(
             )
         return data
 
+    async def _attach_duplicates_from_agent(data: dict[str, Any]) -> dict[str, Any]:
+        data["duplicates"] = []
+        capture_id = data.get("capture_id")
+        if not capture_id:
+            return data
+        try:
+            client = _get_client()
+            crop_resp = await client.get(f"/captures/{capture_id}/cropped", timeout=15.0)
+            if not crop_resp.is_success:
+                return data
+            crop_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
+            if crop_img is None:
+                return data
+            data["duplicates"] = dedup.find_duplicates(
+                crop_img,
+                shape=str(data.get("shape", "szögletes")),
+                folded_width_cm=data.get("folded_width_cm"),
+                folded_height_cm=data.get("folded_height_cm"),
+            )
+        except Exception:
+            pass
+        return data
+
     @app.post("/api/scanner/capture")
     async def scanner_capture(request: Request) -> Any:
         body: dict[str, Any] | None = None
@@ -318,7 +345,8 @@ def create_server_app(
         if raw:
             body = json.loads(raw)
         data = await _proxy_json("POST", "/capture", json_body=body or {}, timeout=25.0)
-        return _enrich_capture_payload(data)
+        data = _enrich_capture_payload(data)
+        return await _attach_duplicates_from_agent(data)
 
     @app.post("/api/scanner/capture/upload")
     async def scanner_capture_upload(
@@ -336,7 +364,8 @@ def create_server_app(
                 "save_raw": str(save_raw).lower(),
             },
         )
-        return _enrich_capture_payload(data)
+        data = _enrich_capture_payload(data)
+        return await _attach_duplicates_from_agent(data)
 
     @app.post("/api/scanner/captures/{capture_id}/rotate")
     async def scanner_capture_rotate(capture_id: str, request: Request) -> Any:
@@ -354,7 +383,8 @@ def create_server_app(
         data = await _proxy_json(
             "POST", f"/captures/{capture_id}/recrop", json_body=body, timeout=30.0
         )
-        return _enrich_capture_payload(data)
+        data = _enrich_capture_payload(data)
+        return await _attach_duplicates_from_agent(data)
 
     @app.get("/api/scanner/captures/{capture_id}/{variant}")
     async def scanner_capture_image(capture_id: str, variant: str) -> Response:
@@ -423,10 +453,11 @@ def create_server_app(
             quad_norm=body.quad_norm,
             px_per_mm=body.px_per_mm,
         )
-        # Index visual embedding immediately for progressive online k-NN learning.
+        # Index visual embedding & perceptual hashes immediately.
         crop_img = cv2.imdecode(np.frombuffer(crop_resp.content, np.uint8), cv2.IMREAD_COLOR)
         if crop_img is not None:
             similarity.index_napkin_image(napkin["id"], crop_img, shape=body.shape)
+            dedup.index_napkin_image(napkin["id"], crop_img, shape=body.shape)
         return napkin
 
     # ------------------------------------------------------------------
@@ -509,6 +540,7 @@ def create_server_app(
         if item is None:
             raise HTTPException(status_code=404, detail="A szalvéta nem található.")
         similarity.invalidate()
+        dedup.invalidate()
         return item
 
     @app.delete("/api/napkins/{napkin_id}")
@@ -517,8 +549,23 @@ def create_server_app(
         if paths is None:
             raise HTTPException(status_code=404, detail="A szalvéta nem található.")
         similarity.invalidate()
+        dedup.invalidate()
         media.delete_paths(paths)
         return {"deleted": True, "id": napkin_id}
+
+    @app.post("/api/napkins/check-duplicate")
+    async def api_check_duplicate(
+        file: UploadFile = File(...),
+        shape: str = "szögletes",
+    ) -> dict[str, Any]:
+        content = await file.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Üres kép érkezett.")
+        img = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise HTTPException(status_code=400, detail="Érvénytelen képformátum.")
+        matches = dedup.find_duplicates(img, shape=shape)
+        return {"duplicates": matches}
 
     @app.post("/api/napkins/classify-bulk")
     def api_classify_bulk(body: BulkClassifyRequest) -> dict[str, int]:
@@ -745,6 +792,7 @@ def create_server_app(
         updated = repo.update_napkin(napkin_id, **updates)
         assert updated is not None
         similarity.index_napkin_image(napkin_id, warped, shape=str(existing.get("shape", "szögletes")))
+        dedup.index_napkin_image(napkin_id, warped, shape=str(existing.get("shape", "szögletes")))
         return updated
 
     # ------------------------------------------------------------------
@@ -806,13 +854,30 @@ def create_server_app(
         q: str | None = None,
         shelf_side: str | None = None,
         size_category: str | None = None,
+        material: str | None = None,
+        symmetry: str | None = None,
+        border_code: str | None = None,
+        themes: str | None = None,
     ) -> dict[str, Any]:
-        return {"items": repo.list_boxes(q=q, shelf_side=shelf_side, size_category=size_category)}
+        return {
+            "items": repo.list_boxes(
+                q=q,
+                shelf_side=shelf_side,
+                size_category=size_category,
+                material=material,
+                symmetry=symmetry,
+                border_code=border_code,
+                themes=themes,
+            ),
+            "last_used_box_code": repo.get_last_used_box_code(),
+        }
 
     @app.post("/api/boxes", status_code=201)
     def api_create_box(body: BoxUpsertRequest) -> dict[str, Any]:
         try:
-            return repo.upsert_box(**body.model_dump())
+            return repo.upsert_box(**body.model_dump(), create_only=True)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

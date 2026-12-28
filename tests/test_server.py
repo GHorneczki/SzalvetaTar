@@ -49,8 +49,8 @@ class ServerApiTests(unittest.TestCase):
             )
 
             with TestClient(server_app) as client:
-                # Seed boxes
-                client.post(
+                # Seed boxes (verify POST uniqueness returns 409 and PUT updates cleanly)
+                c126 = client.post(
                     "/api/boxes",
                     json={
                         "code": "126",
@@ -63,6 +63,23 @@ class ServerApiTests(unittest.TestCase):
                         "themes": "Karácsony",
                     },
                 )
+                self.assertEqual(c126.status_code, 201)
+                dup_box = client.post("/api/boxes", json={"code": "126", "size_category": "18"})
+                self.assertEqual(dup_box.status_code, 409)
+                upd_box = client.put(
+                    "/api/boxes/126",
+                    json={
+                        "code": "126",
+                        "shelf_side": "Jobb oldali polc",
+                        "shelf_row": 3,
+                        "size_category": "18",
+                        "material": "T",
+                        "symmetry": "4E, 3+1",
+                        "border_codes": "VVT, VNT",
+                        "themes": "Karácsony, Csillag",
+                    },
+                )
+                self.assertEqual(upd_box.status_code, 200)
                 client.post(
                     "/api/boxes",
                     json={
@@ -76,6 +93,14 @@ class ServerApiTests(unittest.TestCase):
                         "themes": "Virág",
                     },
                 )
+
+                # Rich box filtering
+                filt_boxes = client.get(
+                    "/api/boxes",
+                    params={"material": "T", "symmetry": "3+1", "border_code": "VNT", "themes": "karacsony"},
+                )
+                self.assertEqual(filt_boxes.status_code, 200)
+                self.assertEqual([b["code"] for b in filt_boxes.json()["items"]], ["126"])
 
                 # Scanner status & open
                 st = client.get("/api/scanner/status")
@@ -153,15 +178,29 @@ class ServerApiTests(unittest.TestCase):
                 tag_sources = {t["display_name"]: t["source"] for t in saved["tags"]}
                 self.assertEqual(tag_sources["Csillag"], "auto")
                 self.assertEqual(tag_sources["Karácsony"], "manual")
+                self.assertEqual(client.get("/api/boxes").json()["last_used_box_code"], "126")
 
-                # Phase 7: k-NN similarity enriches a second visually matching scan
+                # Phase 7 + Upgrade: k-NN similarity & duplicate detection on second matching scan
                 cap_knn = client.post("/api/scanner/capture", json={"padding_mm": 2.0})
                 self.assertEqual(cap_knn.status_code, 200)
-                cls_knn = cap_knn.json()["classification"]
+                cap_knn_json = cap_knn.json()
+                cls_knn = cap_knn_json["classification"]
                 self.assertIn(nid, cls_knn["similar_napkin_ids"])
                 self.assertIn("knn", cls_knn["engine"])
                 knn_tag_names = {t["name"] for t in cls_knn["suggested_tags"]}
                 self.assertIn("Ünnepi", knn_tag_names)
+                self.assertEqual(len(cap_knn_json["duplicates"]), 1)
+                self.assertEqual(cap_knn_json["duplicates"][0]["napkin_id"], nid)
+                self.assertGreaterEqual(cap_knn_json["duplicates"][0]["similarity"], 0.90)
+
+                # Direct duplicate check endpoint
+                crop_bytes = client.get(f"/api/media/{saved['cropped_path']}").content
+                dup_ep = client.post(
+                    "/api/napkins/check-duplicate",
+                    files={"file": ("crop.jpg", crop_bytes, "image/jpeg")},
+                )
+                self.assertEqual(dup_ep.status_code, 200)
+                self.assertEqual(dup_ep.json()["duplicates"][0]["napkin_id"], nid)
 
                 # Phase 7: single & bulk classify endpoints
                 single_cls = client.post(f"/api/napkins/{nid}/classify?apply=false")

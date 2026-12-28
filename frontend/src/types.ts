@@ -28,6 +28,9 @@ export interface ScannerStatus {
   stream_fps?: number;
   calibrated: boolean;
   has_empty_mat_reference: boolean;
+  calibrated_at?: number | null;
+  calibration_age_seconds?: number | null;
+  scans_since_calibration?: number;
   exposure_auto?: boolean;
   exposure_value?: number | null;
   capturing?: boolean;
@@ -83,6 +86,17 @@ export interface BulkClassifyResult {
   tags_added: number;
 }
 
+export interface DuplicateMatch {
+  napkin_id: number;
+  name: string;
+  box_code: string | null;
+  size_category: string;
+  thumbnail_path: string;
+  similarity: number;
+  phash_distance: number;
+  chash_distance: number;
+}
+
 export interface CaptureResult {
   capture_id: string;
   shape: string;
@@ -104,6 +118,7 @@ export interface CaptureResult {
   quad_norm: QuadNorm;
   rotation_deg: number;
   classification?: ClassificationResult | null;
+  duplicates?: DuplicateMatch[];
 }
 
 export interface TagItem {
@@ -210,6 +225,19 @@ export const SYMMETRY_PATTERNS = [
   "3 o.",
   "egyszínű",
 ] as const;
+
+export const BORDER_CODES = [
+  "VVT",
+  "VNT",
+  "NVT",
+  "NNT",
+  "VVÆ",
+  "VNÆ",
+  "NVÆ",
+  "NNÆ",
+] as const;
+
+export const SHELF_SIDES = ["Bal oldali polc", "Jobb oldali polc"] as const;
 
 export function borderCodeFromFlags(
   hasEdge: boolean,

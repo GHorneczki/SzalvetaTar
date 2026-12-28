@@ -7,18 +7,22 @@ import {
   SYMMETRY_PATTERNS,
 } from "../types";
 import type {
-  BoxItem,
   CalibrationResult,
   CaptureResult,
-  LiveDetectionStatus,
   QuadNorm,
   ReadyStreamMode,
   ScannerStatus,
   TagSuggestion,
 } from "../types";
+import BoxSelector from "./BoxSelector";
+import Icon from "./Icon";
 import MatCropCanvas from "./MatCropCanvas";
 import MjpegStream, { STREAM_CLIENT_ID } from "./MjpegStream";
 import TagSelector from "./TagSelector";
+
+const LAST_BOX_KEY = "szalvetatar_last_box";
+const RECAL_AGE_SECONDS = 3600;
+const RECAL_SCAN_THRESHOLD = 50;
 
 function foldHu(value: string): string {
   return value
@@ -28,38 +32,63 @@ function foldHu(value: string): string {
     .trim();
 }
 
+function readStoredLastBox(): string | null {
+  try {
+    const val = window.localStorage.getItem(LAST_BOX_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredLastBox(code: string | null): void {
+  try {
+    if (code && code.trim()) {
+      window.localStorage.setItem(LAST_BOX_KEY, code.trim());
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 type ScanStep = "calibrate" | "reference" | "ready" | "review";
 
 interface ScanWorkspaceProps {
+  isActive: boolean;
   status: ScannerStatus;
   onRefreshStatus: () => Promise<void>;
-  resetSignal: number;
 }
 
 export default function ScanWorkspace({
+  isActive,
   status,
   onRefreshStatus,
-  resetSignal,
 }: ScanWorkspaceProps) {
   const [step, setStep] = useState<ScanStep>("calibrate");
   const [busy, setBusy] = useState(false);
   const [capturingCamera, setCapturingCamera] = useState(false);
+  const [captureLabel, setCaptureLabel] = useState("Fénykép feldolgozása...");
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [streamKey, setStreamKey] = useState(0);
   const [initializedStep, setInitializedStep] = useState(false);
   const [readyStreamMode, setReadyStreamMode] = useState<ReadyStreamMode>("overlay");
-  const [liveStatus, setLiveStatus] = useState<LiveDetectionStatus | null>(null);
 
   const [calibration, setCalibration] = useState<CalibrationResult | null>(null);
   const [capture, setCapture] = useState<CaptureResult | null>(null);
   const [initialQuad, setInitialQuad] = useState<QuadNorm | null>(null);
   const [quad, setQuad] = useState<QuadNorm | null>(null);
   const [rotationDeg, setRotationDeg] = useState(0);
-  const [previewMode, setPreviewMode] = useState<"mat" | "cropped">("mat");
+  const [previewMode, setPreviewMode] = useState<"mat" | "cropped">("cropped");
   const [imgCacheBust, setImgCacheBust] = useState(0);
+  const [dismissedDupAlert, setDismissedDupAlert] = useState(false);
 
-  // Form state for step 7 (review)
+  // Recalibration gentle prompt snooze baseline (60 min / 50 scans)
+  const [snoozedAtAge, setSnoozedAtAge] = useState(0);
+  const [snoozedAtScans, setSnoozedAtScans] = useState(0);
+  const [snoozedCalAt, setSnoozedCalAt] = useState<number | null>(null);
+
+  // Form state for review step
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
   const [sizeCategory, setSizeCategory] = useState("18");
@@ -74,11 +103,29 @@ export default function ScanWorkspace({
   const [suggestedTags, setSuggestedTags] = useState<TagSuggestion[]>([]);
   const [autoSelectedTagKeys, setAutoSelectedTagKeys] = useState<Set<string>>(new Set());
   const [boxCode, setBoxCode] = useState<string | null>(null);
-  const [boxInput, setBoxInput] = useState("");
-  const [boxSuggestions, setBoxSuggestions] = useState<BoxItem[]>([]);
+  const [lastUsedBoxCode, setLastUsedBoxCode] = useState<string | null>(() => readStoredLastBox());
 
   const isShaped = sizeCategory === "figurás";
   const borderCode = isShaped ? "" : borderCodeFromFlags(hasEdge, hasCorner, hasCenter);
+
+  // Initialize lastUsedBoxCode from backend if localStorage is empty
+  useEffect(() => {
+    if (lastUsedBoxCode) return;
+    let active = true;
+    api
+      .listBoxes()
+      .then((res) => {
+        if (!active || !res.last_used_box_code) return;
+        setLastUsedBoxCode(res.last_used_box_code);
+        saveStoredLastBox(res.last_used_box_code);
+      })
+      .catch(() => {
+        // ignore transient errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [lastUsedBoxCode]);
 
   // Sync initial pipeline step once we receive backend state
   useEffect(() => {
@@ -93,118 +140,71 @@ export default function ScanWorkspace({
     setInitializedStep(true);
   }, [initializedStep, status]);
 
-  // Reset to step 1 when user clicks "Újrakalibrálás" in the top bar
+  // Reset snooze baseline whenever a fresh calibration timestamp arrives
   useEffect(() => {
-    if (resetSignal === 0) return;
-    setStep("calibrate");
-    setCapture(null);
-    setError("");
-    setNotice("");
-    setStreamKey((k) => k + 1);
-  }, [resetSignal]);
-
-  // Poll live-crop status sequentially while ready for scanning
-  useEffect(() => {
-    if (step !== "ready" || capturingCamera || !status.online || !status.camera_open) {
-      setLiveStatus(null);
-      return;
+    const calAt = status.calibrated_at ?? null;
+    if (calAt !== null && calAt !== snoozedCalAt) {
+      setSnoozedCalAt(calAt);
+      setSnoozedAtAge(0);
+      setSnoozedAtScans(0);
     }
-    let active = true;
-    let timerId: number | undefined;
-    let controller: AbortController | null = null;
+  }, [status.calibrated_at, snoozedCalAt]);
 
-    const poll = async () => {
-      if (!active) return;
-      controller = new AbortController();
-      try {
-        const next = await api.getLiveStatus(controller.signal);
-        if (active) setLiveStatus(next);
-      } catch {
-        // Ignore transient poll errors/aborts while switching stream modes
-      } finally {
-        if (active) {
-          timerId = window.setTimeout(() => void poll(), 350);
-        }
+  const ageSinceSnooze = Math.max(0, (status.calibration_age_seconds ?? 0) - snoozedAtAge);
+  const scansSinceSnooze = Math.max(0, (status.scans_since_calibration ?? 0) - snoozedAtScans);
+  const shouldPromptRecalibrate =
+    step === "ready" &&
+    status.calibrated &&
+    (ageSinceSnooze >= RECAL_AGE_SECONDS || scansSinceSnooze >= RECAL_SCAN_THRESHOLD);
+
+  const handleSnoozeRecal = () => {
+    setSnoozedAtAge(status.calibration_age_seconds ?? 0);
+    setSnoozedAtScans(status.scans_since_calibration ?? 0);
+  };
+
+  const applyCapture = useCallback(
+    (res: CaptureResult) => {
+      setCapture(res);
+      setInitialQuad(res.quad_norm);
+      setQuad(res.quad_norm);
+      setRotationDeg(res.rotation_deg);
+      setSizeCategory(res.suggested_size_category);
+      setFoldedW(res.folded_width_cm.toFixed(1));
+      setFoldedH(res.folded_height_cm.toFixed(1));
+      setName("");
+      setNotes("");
+      const cls = res.classification;
+      const isFiguras = res.suggested_size_category === "figurás" || res.shape === "figurás";
+      setMaterial(cls?.material || "T");
+      if (!isFiguras && cls?.symmetry) {
+        setSymmetry(cls.symmetry);
+        setHasEdge(cls.has_edge);
+        setHasCorner(cls.has_corner);
+        setHasCenter(cls.has_center);
+      } else {
+        setSymmetry("4E");
+        setHasEdge(false);
+        setHasCorner(false);
+        setHasCenter(true);
       }
-    };
-
-    void poll();
-    return () => {
-      active = false;
-      if (timerId !== undefined) window.clearTimeout(timerId);
-      controller?.abort();
-    };
-  }, [step, capturingCamera, status.online, status.camera_open]);
-
-  // Fetch live box suggestions whenever classification attributes change during review
-  useEffect(() => {
-    if (step !== "review") return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      api
-        .suggestBoxes({
-          size_category: sizeCategory,
-          material,
-          symmetry: isShaped ? "" : symmetry,
-          border_code: borderCode,
-          tags,
-        })
-        .then((res) => {
-          if (!active) return;
-          setBoxSuggestions(res.items);
-          setBoxCode((prev) => {
-            if (prev !== null) return prev;
-            return res.items[0]?.code ?? null;
-          });
-        })
-        .catch(() => {
-          if (active) setBoxSuggestions([]);
-        });
-    }, 120);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [step, sizeCategory, material, symmetry, borderCode, isShaped, tags]);
-
-  const applyCapture = useCallback((res: CaptureResult) => {
-    setCapture(res);
-    setInitialQuad(res.quad_norm);
-    setQuad(res.quad_norm);
-    setRotationDeg(res.rotation_deg);
-    setSizeCategory(res.suggested_size_category);
-    setFoldedW(res.folded_width_cm.toFixed(1));
-    setFoldedH(res.folded_height_cm.toFixed(1));
-    setName("");
-    setNotes("");
-    const cls = res.classification;
-    const isFiguras = res.suggested_size_category === "figurás" || res.shape === "figurás";
-    setMaterial(cls?.material || "T");
-    if (!isFiguras && cls?.symmetry) {
-      setSymmetry(cls.symmetry);
-      setHasEdge(cls.has_edge);
-      setHasCorner(cls.has_corner);
-      setHasCenter(cls.has_center);
-    } else {
-      setSymmetry("4E");
-      setHasEdge(false);
-      setHasCorner(false);
-      setHasCenter(true);
-    }
-    const suggestions = cls?.suggested_tags ?? [];
-    setSuggestedTags(suggestions);
-    const prefill = suggestions
-      .filter((s) => s.confidence >= 0.72)
-      .slice(0, 4)
-      .map((s) => s.name);
-    setTags(prefill);
-    setAutoSelectedTagKeys(new Set(prefill.map(foldHu)));
-    setBoxCode(null);
-    setBoxInput("");
-    setPreviewMode("mat");
-    setImgCacheBust(Date.now());
-    setStep("review");
-  }, []);
+      const suggestions = cls?.suggested_tags ?? [];
+      setSuggestedTags(suggestions);
+      const prefill = suggestions
+        .filter((s) => s.confidence >= 0.72)
+        .slice(0, 4)
+        .map((s) => s.name);
+      setTags(prefill);
+      setAutoSelectedTagKeys(new Set(prefill.map(foldHu)));
+      // Default to last used box (never a random suggestion)
+      setBoxCode(lastUsedBoxCode ?? readStoredLastBox());
+      setDismissedDupAlert(false);
+      // Open directly on the cut-out image after capture
+      setPreviewMode("cropped");
+      setImgCacheBust(Date.now());
+      setStep("review");
+    },
+    [lastUsedBoxCode],
+  );
 
   const handleOpenCamera = async () => {
     setBusy(true);
@@ -220,69 +220,65 @@ export default function ScanWorkspace({
     }
   };
 
-  const handleCalibrate = async (uploadFile?: File) => {
+  const handleCalibrate = async () => {
     setBusy(true);
-    if (!uploadFile) setCapturingCamera(true);
+    setCapturingCamera(true);
+    setCaptureLabel("Kalibráció folyamatban...");
     setError("");
     setNotice("");
     try {
-      const res = uploadFile ? await api.calibrateUpload(uploadFile) : await api.calibrate();
+      const res = await api.calibrate();
       setCalibration(res);
       await onRefreshStatus();
+      setSnoozedAtAge(0);
+      setSnoozedAtScans(0);
       setStep("reference");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sikertelen kalibráció.");
     } finally {
-      if (!uploadFile) {
-        setCapturingCamera(false);
-        setStreamKey((k) => k + 1);
-      }
+      setCapturingCamera(false);
+      setStreamKey((k) => k + 1);
       setBusy(false);
     }
   };
 
-  const handleReference = async (uploadFile?: File) => {
+  const handleReference = async () => {
     setBusy(true);
-    if (!uploadFile) setCapturingCamera(true);
+    setCapturingCamera(true);
+    setCaptureLabel("Referenciakép rögzítése...");
     setError("");
     setNotice("");
     try {
-      if (uploadFile) {
-        await api.referenceUpload(uploadFile);
-      } else {
-        await api.captureReference();
-      }
+      await api.captureReference();
       await onRefreshStatus();
       setStep("ready");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nem sikerült rögzíteni a referenciaképet.");
     } finally {
-      if (!uploadFile) {
-        setCapturingCamera(false);
-        setStreamKey((k) => k + 1);
-      }
+      setCapturingCamera(false);
+      setStreamKey((k) => k + 1);
       setBusy(false);
     }
   };
 
-  const handleCapture = async (uploadFile?: File) => {
+  const handleCapture = async () => {
     setBusy(true);
-    if (!uploadFile) setCapturingCamera(true);
+    setCapturingCamera(true);
+    setCaptureLabel("Fénykép feldolgozása...");
     setError("");
     setNotice("");
     let succeeded = false;
     try {
-      const res = uploadFile ? await api.captureUpload(uploadFile) : await api.capture();
+      const res = await api.capture();
       succeeded = true;
+      await onRefreshStatus();
       applyCapture(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nem sikerült elkészíteni a képet.");
     } finally {
-      if (!uploadFile) {
-        setCapturingCamera(false);
-        if (!succeeded) {
-          setStreamKey((k) => k + 1);
-        }
+      setCapturingCamera(false);
+      if (!succeeded) {
+        setStreamKey((k) => k + 1);
       }
       setBusy(false);
     }
@@ -304,6 +300,7 @@ export default function ScanWorkspace({
         if (res.classification?.suggested_tags) {
           setSuggestedTags(res.classification.suggested_tags);
         }
+        setDismissedDupAlert(false);
         setImgCacheBust(Date.now());
       } catch (err) {
         setError(err instanceof Error ? err.message : "Nem sikerült újravágni a képet.");
@@ -343,14 +340,26 @@ export default function ScanWorkspace({
     }
   };
 
+  const handleDiscardCapture = () => {
+    setCapture(null);
+    setError("");
+    setStreamKey((k) => k + 1);
+    setStep("ready");
+  };
+
   const handleCommit = async () => {
     if (!capture || !quad) return;
     setBusy(true);
     setError("");
     try {
-      const wMm = Math.max(1, parseFloat(foldedW.replace(",", ".")) * 10 || capture.folded_width_cm * 10);
-      const hMm = Math.max(1, parseFloat(foldedH.replace(",", ".")) * 10 || capture.folded_height_cm * 10);
-      const chosenBox = boxInput.trim() || boxCode;
+      const wMm = Math.max(
+        1,
+        parseFloat(foldedW.replace(",", ".")) * 10 || capture.folded_width_cm * 10,
+      );
+      const hMm = Math.max(
+        1,
+        parseFloat(foldedH.replace(",", ".")) * 10 || capture.folded_height_cm * 10,
+      );
       const saved = await api.commitScan({
         capture_id: capture.capture_id,
         name: name.trim(),
@@ -363,15 +372,19 @@ export default function ScanWorkspace({
         symmetry: isShaped ? "" : symmetry,
         border_code: borderCode,
         rotation_deg: rotationDeg,
-        box_code: chosenBox || null,
+        box_code: boxCode || null,
         tags,
         auto_tags: tags.filter((t) => autoSelectedTagKeys.has(foldHu(t))),
         quad_norm: quad,
         save_raw: true,
       });
+      if (saved.box_code) {
+        setLastUsedBoxCode(saved.box_code);
+        saveStoredLastBox(saved.box_code);
+      }
       setNotice(
         saved.box_code
-          ? `Elmentve (#${saved.id}, doboz: ${saved.box_code}).`
+          ? `Elmentve (#${saved.id}, doboz: #${saved.box_code}).`
           : `Elmentve (#${saved.id}, nincs dobozban).`,
       );
       setCapture(null);
@@ -384,14 +397,60 @@ export default function ScanWorkspace({
     }
   };
 
+  const handleStepperClick = (target: "calibrate" | "reference" | "ready") => {
+    if (busy) return;
+    if (target === "calibrate") {
+      setCapture(null);
+      setError("");
+      setNotice("");
+      setStep("calibrate");
+      setStreamKey((k) => k + 1);
+      return;
+    }
+    if (target === "reference" && status.calibrated) {
+      setCapture(null);
+      setError("");
+      setNotice("");
+      setStep("reference");
+      setStreamKey((k) => k + 1);
+      return;
+    }
+    if (target === "ready" && status.calibrated && status.has_empty_mat_reference) {
+      setCapture(null);
+      setError("");
+      setStep("ready");
+      setStreamKey((k) => k + 1);
+    }
+  };
+
   const streamView = step === "ready" ? readyStreamMode : "full";
-  const showLiveStream = step !== "review" && !capturingCamera && status.online && status.camera_open;
+  // Pause MJPEG stream politely when tab is hidden so sockets stay completely free
+  const showLiveStream =
+    isActive && step !== "review" && !capturingCamera && status.online && status.camera_open;
+
+  const calDone = status.calibrated;
+  const refDone = status.calibrated && status.has_empty_mat_reference;
+  const scanActive = step === "ready" || step === "review";
+  const duplicates = capture?.duplicates ?? [];
 
   return (
-    <main className="scan-workspace">
-      {/* Left side: live camera feed OR interactive mat crop canvas */}
+    <main className={`scan-workspace${isActive ? "" : " tab-pane-hidden"}`}>
+      {/* Left side: live camera feed OR interactive crop canvas */}
       <section className="stage-pane">
         <div className="stage-canvas-wrap">
+          {step !== "review" && status.online && status.camera_open && !capturingCamera && (
+            <button
+              type="button"
+              className="stage-float-btn"
+              title="Élőkép frissítése"
+              aria-label="Élőkép frissítése"
+              disabled={busy}
+              onClick={() => setStreamKey((k) => k + 1)}
+            >
+              <Icon name="refresh" size={20} />
+            </button>
+          )}
+
           {step === "review" && capture && quad ? (
             previewMode === "mat" ? (
               <MatCropCanvas
@@ -411,7 +470,15 @@ export default function ScanWorkspace({
             )
           ) : capturingCamera ? (
             <div className="stage-empty">
-              <span>Nagyfelbontású felvétel készítése...</span>
+              <div className="capture-loader">
+                <div className="shutter-pulse">
+                  <Icon name="photo_camera" size={30} />
+                </div>
+                <span className="stage-empty-title">{captureLabel}</span>
+                <div className="m3-progress-track" role="progressbar" aria-label={captureLabel}>
+                  <div className="m3-progress-bar" />
+                </div>
+              </div>
             </div>
           ) : showLiveStream ? (
             <MjpegStream
@@ -421,9 +488,18 @@ export default function ScanWorkspace({
             />
           ) : (
             <div className="stage-empty">
-              <span>{status.online ? "A kamera nincs megnyitva." : "A kamera ügynök nem elérhető."}</span>
+              <div className="stage-empty-icon">
+                <Icon name="videocam_off" size={28} />
+              </div>
+              <span className="stage-empty-title">Kamera nem elérhető.</span>
               {status.online && !status.camera_open && (
-                <button type="button" className="btn-dark" disabled={busy} onClick={() => void handleOpenCamera()}>
+                <button
+                  type="button"
+                  className="btn-dark"
+                  disabled={busy}
+                  onClick={() => void handleOpenCamera()}
+                >
+                  <Icon name="videocam" size={16} />
                   Kamera megnyitása
                 </button>
               )}
@@ -437,115 +513,97 @@ export default function ScanWorkspace({
               <div className="stage-bar-group">
                 <button
                   type="button"
-                  className="btn-dark"
+                  className="btn-dark btn-dark-icon"
+                  title="Forgatás balra 90°"
+                  aria-label="Forgatás balra 90°"
                   disabled={busy}
                   onClick={() => void handleRotate(-90)}
                 >
-                  ↺ 90°
+                  <Icon name="rotate_left" size={18} />
                 </button>
                 <button
                   type="button"
-                  className="btn-dark"
+                  className="btn-dark btn-dark-icon"
+                  title="Forgatás jobbra 90°"
+                  aria-label="Forgatás jobbra 90°"
                   disabled={busy}
                   onClick={() => void handleRotate(90)}
                 >
-                  ↻ 90°
+                  <Icon name="rotate_right" size={18} />
                 </button>
                 <button
                   type="button"
-                  className="btn-dark"
+                  className="btn-dark btn-dark-icon"
+                  title="Vágás visszaállítása"
+                  aria-label="Vágás visszaállítása"
                   disabled={busy || !initialQuad}
                   onClick={() => {
                     if (initialQuad) void applyRecrop(initialQuad, 0);
                   }}
                 >
-                  Alaphelyzet
+                  <Icon name="restart_alt" size={18} />
                 </button>
               </div>
               <div className="stage-bar-group">
                 <button
                   type="button"
-                  className={`btn-dark${previewMode === "mat" ? " active" : ""}`}
-                  onClick={() => setPreviewMode("mat")}
+                  className={`btn-dark${previewMode === "cropped" ? " active" : ""}`}
+                  title="Kivágott szalvéta nézet"
+                  onClick={() => setPreviewMode("cropped")}
                 >
-                  Filc + keret
+                  <Icon name="image" size={16} />
+                  Kivágva
                 </button>
                 <button
                   type="button"
-                  className={`btn-dark${previewMode === "cropped" ? " active" : ""}`}
-                  onClick={() => setPreviewMode("cropped")}
+                  className={`btn-dark${previewMode === "mat" ? " active" : ""}`}
+                  title="Sarokpontok szerkesztése a filcen"
+                  onClick={() => setPreviewMode("mat")}
                 >
-                  Kivágva
+                  <Icon name="tune" size={16} />
+                  Körvonal
                 </button>
               </div>
             </>
           ) : (
             <>
-              <div className="stage-bar-group muted" style={{ color: "#a1a1aa", fontSize: 12 }}>
-                {step === "ready" ? (
-                  liveStatus?.detected ? (
-                    <>
-                      <span
-                        className="status-dot"
-                        style={{
-                          background: liveStatus.stable ? "#22c55e" : "#f59e0b",
-                        }}
-                      />
-                      <span className="tabular" style={{ color: "#e4e4e7" }}>
-                        {liveStatus.folded_width_cm?.toFixed(1)} × {liveStatus.folded_height_cm?.toFixed(1)} cm
-                      </span>
-                      <span>·</span>
-                      <strong style={{ color: "#e4e4e7", fontWeight: 500 }}>
-                        {liveStatus.suggested_size_category}
-                      </strong>
-                      <span>·</span>
-                      <span>{liveStatus.stable ? "Stabil" : "Igazítás..."}</span>
-                    </>
-                  ) : (
-                    "Üres filc — helyezd fel a szalvétát"
-                  )
-                ) : (
-                  "Nézet: teljes kép"
-                )}
+              <div className="stage-bar-group" style={{ color: "#9aa0a6", fontSize: 12 }}>
+                {step === "ready" ? "Élő nézet" : "Teljes kép"}
               </div>
               <div className="stage-bar-group">
                 {step === "ready" && status.online && status.camera_open && (
                   <>
                     <button
                       type="button"
-                      className={`btn-dark${readyStreamMode === "overlay" ? " active" : ""}`}
+                      className={`btn-dark btn-dark-icon${readyStreamMode === "overlay" ? " active" : ""}`}
+                      title="Élő keret"
+                      aria-label="Élő keret"
                       disabled={busy}
                       onClick={() => setReadyStreamMode("overlay")}
                     >
-                      Élő keret
+                      <Icon name="crop_free" size={18} />
                     </button>
                     <button
                       type="button"
-                      className={`btn-dark${readyStreamMode === "crop" ? " active" : ""}`}
+                      className={`btn-dark btn-dark-icon${readyStreamMode === "crop" ? " active" : ""}`}
+                      title="Élő vágás"
+                      aria-label="Élő vágás"
                       disabled={busy}
                       onClick={() => setReadyStreamMode("crop")}
                     >
-                      Élő vágás
+                      <Icon name="crop" size={18} />
                     </button>
                     <button
                       type="button"
-                      className={`btn-dark${readyStreamMode === "mat" ? " active" : ""}`}
+                      className={`btn-dark btn-dark-icon${readyStreamMode === "mat" ? " active" : ""}`}
+                      title="Nyers filc"
+                      aria-label="Nyers filc"
                       disabled={busy}
                       onClick={() => setReadyStreamMode("mat")}
                     >
-                      Nyers filc
+                      <Icon name="grid_off" size={18} />
                     </button>
                   </>
-                )}
-                {status.online && status.camera_open && (
-                  <button
-                    type="button"
-                    className="btn-dark"
-                    disabled={busy}
-                    onClick={() => setStreamKey((k) => k + 1)}
-                  >
-                    Frissítés
-                  </button>
                 )}
               </div>
             </>
@@ -553,19 +611,58 @@ export default function ScanWorkspace({
         </div>
       </section>
 
-      {/* Right side: guided step instructions OR button/checkbox classification form */}
+      {/* Right side: Design B Material Connected Stepper + step instructions or review form */}
       <aside className="side-pane">
+        <nav className="stepper-b" aria-label="Szkennelési fázisok">
+          <button
+            type="button"
+            className={`stepper-b-step${step === "calibrate" ? " active" : calDone ? " done" : ""}`}
+            onClick={() => handleStepperClick("calibrate")}
+          >
+            <span className="stepper-b-dot">
+              {calDone && step !== "calibrate" ? <Icon name="check" size={16} /> : "1"}
+            </span>
+            <span className="stepper-b-label">Kalibráció</span>
+          </button>
+
+          <span className={`stepper-b-line${calDone ? " done" : ""}`} aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`stepper-b-step${step === "reference" ? " active" : refDone ? " done" : ""}`}
+            disabled={!calDone}
+            onClick={() => handleStepperClick("reference")}
+          >
+            <span className="stepper-b-dot">
+              {refDone && step !== "reference" ? <Icon name="check" size={16} /> : "2"}
+            </span>
+            <span className="stepper-b-label">Referencia</span>
+          </button>
+
+          <span className={`stepper-b-line${refDone ? " done" : ""}`} aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`stepper-b-step${scanActive ? " active" : ""}`}
+            disabled={!refDone}
+            onClick={() => handleStepperClick("ready")}
+          >
+            <span className="stepper-b-dot">3</span>
+            <span className="stepper-b-label">Szkennelés</span>
+          </button>
+        </nav>
+
         <div className="side-scroll">
           {error && <div className="error-line">{error}</div>}
           {notice && !error && (
-            <div className="muted" style={{ color: "var(--ok)", fontWeight: 500 }}>
-              {notice}
+            <div className="notice-banner">
+              <Icon name="check" size={16} />
+              <span>{notice}</span>
             </div>
           )}
 
           {step === "calibrate" && (
             <div className="step-card">
-              <div className="step-index">1 / 3 · Kalibráció</div>
               <p className="step-instruction">Helyezd a kalibrációs lapot a fekete filcre.</p>
               <button
                 type="button"
@@ -573,27 +670,14 @@ export default function ScanWorkspace({
                 disabled={busy || !status.camera_open}
                 onClick={() => void handleCalibrate()}
               >
+                <Icon name="straighten" size={18} />
                 {busy ? "Kalibrálás..." : "Kalibrálás"}
               </button>
-              <label className="upload-link">
-                Kép feltöltése
-                <input
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleCalibrate(f);
-                    e.target.value = "";
-                  }}
-                />
-              </label>
             </div>
           )}
 
           {step === "reference" && (
             <div className="step-card">
-              <div className="step-index">2 / 3 · Referenciakép</div>
               {calibration && (
                 <div className="step-meta tabular">
                   <span>Markerek: {calibration.detected_markers}</span>
@@ -610,98 +694,116 @@ export default function ScanWorkspace({
                 disabled={busy || !status.camera_open}
                 onClick={() => void handleReference()}
               >
+                <Icon name="layers" size={18} />
                 {busy ? "Rögzítés..." : "Referenciakép készítése"}
-              </button>
-              <label className="upload-link">
-                Üres filc kép feltöltése
-                <input
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleReference(f);
-                    e.target.value = "";
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                style={{ alignSelf: "flex-start" }}
-                onClick={() => setStep("calibrate")}
-              >
-                Vissza a kalibráláshoz
               </button>
             </div>
           )}
 
           {step === "ready" && (
             <div className="step-card">
-              <div className="step-index">3 / 3 · Szkennelés</div>
+              {shouldPromptRecalibrate && (
+                <div className="recal-banner" role="alert">
+                  <div className="recal-banner-head">
+                    <Icon name="schedule" size={18} style={{ color: "var(--warn)", marginTop: 1 }} />
+                    <span>
+                      {ageSinceSnooze >= RECAL_AGE_SECONDS
+                        ? `Több mint ${Math.floor(ageSinceSnooze / 60)} perce volt az utolsó kalibráció.`
+                        : `Már ${scansSinceSnooze} szalvéta készült az utolsó kalibráció óta.`}{" "}
+                      Szeretnéd újrakalibrálni a kamerát?
+                    </span>
+                  </div>
+                  <div className="recal-banner-actions">
+                    <button type="button" className="btn btn-sm" onClick={handleSnoozeRecal}>
+                      Nem, folytatás
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => handleStepperClick("calibrate")}
+                    >
+                      Újrakalibrálás
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <p className="step-instruction">
                 Helyezd a szétterített szalvétát a fekete filcre, majd készíts fényképet.
               </p>
-              {liveStatus?.detected && (
-                <div className="step-meta tabular">
-                  <span>
-                    Összehajtva: {liveStatus.folded_width_cm?.toFixed(1)} ×{" "}
-                    {liveStatus.folded_height_cm?.toFixed(1)} cm
-                  </span>
-                  <span>Dobozméret: {liveStatus.suggested_size_category}</span>
-                  <span style={{ color: liveStatus.stable ? "var(--ok)" : "var(--warn)" }}>
-                    {liveStatus.stable ? "Stabil" : "Mozgásban"}
-                  </span>
-                </div>
-              )}
               <button
                 type="button"
                 className="btn btn-primary btn-lg"
                 disabled={busy || !status.camera_open}
                 onClick={() => void handleCapture()}
               >
+                <Icon name="photo_camera" size={19} />
                 {busy ? "Feldolgozás..." : "Fénykép készítése"}
               </button>
-              <label className="upload-link">
-                Szalvéta kép feltöltése
-                <input
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleCapture(f);
-                    e.target.value = "";
-                  }}
-                />
-              </label>
-              <div className="divider" />
-              <div className="chip-group">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setStep("reference")}
-                >
-                  Új referenciakép
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setStep("calibrate")}
-                >
-                  Újrakalibrálás
-                </button>
-              </div>
             </div>
           )}
 
           {step === "review" && capture && (
             <>
+              {duplicates.length > 0 && !dismissedDupAlert && (
+                <div className="dup-alert-card" role="alert">
+                  <div className="dup-alert-head">
+                    <Icon name="warning" size={18} />
+                    <span>Hasonló szalvéta már szerepel a katalógusban</span>
+                  </div>
+                  <div className="dup-list">
+                    {duplicates.slice(0, 3).map((d) => (
+                      <div key={d.napkin_id} className="dup-item">
+                        <img
+                          className="dup-thumb"
+                          src={`/api/media/${d.thumbnail_path}`}
+                          alt={`#${d.napkin_id}`}
+                        />
+                        <div className="dup-meta">
+                          <span className="dup-title">
+                            {d.name || `Szalvéta #${d.napkin_id}`}
+                          </span>
+                          <span className="muted tabular">
+                            #{d.napkin_id} · {d.box_code ? `Doboz: #${d.box_code}` : "Nincs dobozban"}
+                          </span>
+                        </div>
+                        <span className="dup-score tabular">{Math.round(d.similarity * 100)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="dup-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setDismissedDupAlert(true)}
+                    >
+                      Mentés mégis
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={handleDiscardCapture}
+                    >
+                      Elvetés (már megvan)
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(capture.confidence === 0 || capture.notes.length > 0) && (
-                <div className="muted" style={{ fontSize: 12, color: "var(--accent, #a16207)" }}>
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: "var(--warn)",
+                    background: "var(--warn-soft)",
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-sm)",
+                  }}
+                >
                   {capture.notes[0]}
                 </div>
               )}
+
               <div className="field">
                 <div className="field-row">
                   <span className="field-label">Méret (összehajtva)</span>
@@ -818,7 +920,7 @@ export default function ScanWorkspace({
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
-                      style={{ height: 20, fontSize: 11, padding: "0 4px" }}
+                      style={{ height: 24, fontSize: 12, padding: "0 8px" }}
                       onClick={() => {
                         const existingKeys = new Set(tags.map(foldHu));
                         const toAdd = suggestedTags
@@ -873,60 +975,13 @@ export default function ScanWorkspace({
               <hr className="divider" />
 
               <div className="field">
-                <div className="field-row">
-                  <span className="field-label">Hely (Doboz)</span>
-                  <button
-                    type="button"
-                    className={`chip${boxCode === "" ? " active" : ""}`}
-                    style={{ height: 22, fontSize: 11 }}
-                    onClick={() => {
-                      setBoxCode("");
-                      setBoxInput("");
-                    }}
-                  >
-                    Kivéve
-                  </button>
-                </div>
-
-                {boxSuggestions.length > 0 && (
-                  <div className="box-suggestions">
-                    {boxSuggestions.map((b) => {
-                      const active = !boxInput.trim() && boxCode === b.code;
-                      return (
-                        <button
-                          key={b.code}
-                          type="button"
-                          className={`box-sug-btn${active ? " active" : ""}`}
-                          onClick={() => {
-                            setBoxCode(b.code);
-                            setBoxInput("");
-                          }}
-                        >
-                          <span>
-                            <strong className="tabular">{b.code}</strong>
-                            {" · "}
-                            <span>
-                              {[b.size_category, b.material, b.symmetry, b.border_codes]
-                                .filter(Boolean)
-                                .join(" ")}
-                            </span>
-                          </span>
-                          <span className="muted">
-                            {[b.shelf_side, b.shelf_row ? `${b.shelf_row}. sor` : "", b.shelf_depth]
-                              .filter(Boolean)
-                              .join(" ")}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <input
-                  className="input tabular"
-                  placeholder="Másik dobozkód (pl. 126)..."
-                  value={boxInput}
-                  onChange={(e) => setBoxInput(e.target.value)}
+                <span className="field-label">Doboz</span>
+                <BoxSelector
+                  value={boxCode}
+                  onChange={setBoxCode}
+                  lastUsedBoxCode={lastUsedBoxCode}
+                  defaultSizeCategory={sizeCategory}
+                  defaultMaterial={material}
                 />
               </div>
 
@@ -957,12 +1012,7 @@ export default function ScanWorkspace({
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => {
-                setCapture(null);
-                setError("");
-                setStreamKey((k) => k + 1);
-                setStep("ready");
-              }}
+              onClick={handleDiscardCapture}
             >
               Új fotó
             </button>
@@ -973,6 +1023,7 @@ export default function ScanWorkspace({
               disabled={busy}
               onClick={() => void handleCommit()}
             >
+              <Icon name="check" size={16} />
               {busy ? "Mentés..." : "Mentés"}
             </button>
           </div>

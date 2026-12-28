@@ -200,12 +200,38 @@ export const api = {
     q?: string;
     shelf_side?: string;
     size_category?: string;
-  }): Promise<{ items: BoxItem[] }> {
+    material?: string;
+    symmetry?: string;
+    border_code?: string;
+    themes?: string;
+  }): Promise<{ items: BoxItem[]; last_used_box_code?: string | null }> {
     const sp = new URLSearchParams();
     if (filters?.q?.trim()) sp.set("q", filters.q.trim());
     if (filters?.shelf_side) sp.set("shelf_side", filters.shelf_side);
     if (filters?.size_category) sp.set("size_category", filters.size_category);
-    return requestJson<{ items: BoxItem[] }>(`/api/boxes?${sp.toString()}`);
+    if (filters?.material) sp.set("material", filters.material);
+    if (filters?.symmetry) sp.set("symmetry", filters.symmetry);
+    if (filters?.border_code) sp.set("border_code", filters.border_code);
+    if (filters?.themes?.trim()) sp.set("themes", filters.themes.trim());
+    return requestJson<{ items: BoxItem[]; last_used_box_code?: string | null }>(
+      `/api/boxes?${sp.toString()}`,
+    );
+  },
+
+  createBox(box: Partial<BoxItem> & { code: string }): Promise<BoxItem> {
+    return requestJson<BoxItem>("/api/boxes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(box),
+    });
+  },
+
+  updateBox(code: string, box: Partial<BoxItem> & { code: string }): Promise<BoxItem> {
+    return requestJson<BoxItem>(`/api/boxes/${encodeURIComponent(code)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(box),
+    });
   },
 
   upsertBox(box: Partial<BoxItem> & { code: string }): Promise<BoxItem> {

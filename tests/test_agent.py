@@ -196,6 +196,9 @@ class AgentApiTests(unittest.TestCase):
                 self.assertLess(cal["reprojection_error_mm"], 1.0)
                 h_after_cal = client.get("/health").json()
                 self.assertTrue(h_after_cal["exposure_auto"])
+                self.assertIsNotNone(h_after_cal["calibrated_at"])
+                self.assertGreaterEqual(h_after_cal["calibration_age_seconds"], 0)
+                self.assertEqual(h_after_cal["scans_since_calibration"], 0)
 
                 # Exposure control endpoint still works when called explicitly
                 exp_step = client.post("/camera/exposure", json={"step": -1})
@@ -300,6 +303,7 @@ class AgentApiTests(unittest.TestCase):
                 self.assertEqual(cap2["shape"], "figurás")
                 self.assertEqual(cap2["suggested_size_category"], "figurás")
                 self.assertIsNone(cap2["raw_url"])
+                self.assertEqual(client.get("/health").json()["scans_since_calibration"], 2)
 
                 # Close camera
                 r = client.post("/camera/close")

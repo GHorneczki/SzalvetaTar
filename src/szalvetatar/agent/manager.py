@@ -182,6 +182,14 @@ class AgentManager:
 
     def health(self) -> HealthResponse:
         with self._state_lock:
+            cal = self.pipeline.calibration
+            cal_at = cal.calibrated_at if cal is not None else None
+            cal_age = (
+                max(0, int(time.time() - cal_at))
+                if cal_at is not None
+                else None
+            )
+            scans_since = int(cal.scans_since_calibration) if cal is not None else 0
             return HealthResponse(
                 status="ok",
                 camera_open=self._cached_camera_open,
@@ -190,8 +198,11 @@ class AgentManager:
                 fps=self._cached_fps,
                 fourcc=self._cached_fourcc,
                 stream_fps=round(self._measured_stream_fps, 1),
-                calibrated=self.pipeline.calibration is not None,
+                calibrated=cal is not None,
                 has_empty_mat_reference=self.pipeline.empty_mat_rectified is not None,
+                calibrated_at=cal_at,
+                calibration_age_seconds=cal_age,
+                scans_since_calibration=scans_since,
                 exposure_auto=self._cached_exposure_auto,
                 exposure_value=self._cached_exposure_value,
                 capturing=self._capturing_high_res,
@@ -834,9 +845,21 @@ class AgentManager:
             with self._frame_cond:
                 self._frame_cond.notify_all()
 
+    def _record_calibration_scan(self) -> None:
+        cal = self.pipeline.calibration
+        if cal is None:
+            return
+        cal.scans_since_calibration = int(cal.scans_since_calibration) + 1
+        try:
+            cal.save(self.state_dir / "session_calibration.json")
+        except OSError:
+            pass
+
     def calibrate_from_image(self, image_bgr: np.ndarray) -> CalibrationResponse:
         with self._state_lock:
             cal = self.pipeline.calibrate_from_charuco(image_bgr)
+            cal.calibrated_at = time.time()
+            cal.scans_since_calibration = 0
             self._mat_warp_cache = None
             self._empty_mat_small_cache = None
             self._live_tracker.reset()
@@ -1006,6 +1029,7 @@ class AgentManager:
                 }
                 meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
                 cls_data = self.classify_image(cropped_image, shape=shape.value)
+                self._record_calibration_scan()
 
                 return CaptureResponse(
                     capture_id=capture_id,
@@ -1094,6 +1118,7 @@ class AgentManager:
             }
             meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
             cls_data = self.classify_image(result.cropped_image, shape=det.shape.value)
+            self._record_calibration_scan()
 
             return CaptureResponse(
                 capture_id=capture_id,

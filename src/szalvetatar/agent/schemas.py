@@ -21,6 +21,9 @@ class HealthResponse(BaseModel):
     stream_fps: float = 0.0
     calibrated: bool
     has_empty_mat_reference: bool
+    calibrated_at: float | None = None
+    calibration_age_seconds: int | None = None
+    scans_since_calibration: int = 0
     exposure_auto: bool = True
     exposure_value: float | None = None
     capturing: bool = False

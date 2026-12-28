@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { TagItem } from "../types";
+import Icon from "./Icon";
 
 interface TagSelectorProps {
   selected: string[];
@@ -125,7 +126,7 @@ export default function TagSelector({ selected, onChange }: TagSelectorProps) {
                 aria-label={`${name} eltávolítása`}
                 onClick={() => toggleTag(name)}
               >
-                ×
+                <Icon name="close" size={13} />
               </button>
             </span>
           ))}
@@ -133,33 +134,36 @@ export default function TagSelector({ selected, onChange }: TagSelectorProps) {
       )}
 
       <div style={{ position: "relative" }}>
-        <input
-          type="text"
-          className="input"
-          placeholder="Címke keresése vagy új hozzáadása..."
-          value={query}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setOpen(true);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && query.trim()) {
-              e.preventDefault();
-              if (filtered.length > 0 && foldHu(filtered[0].display_name) === foldHu(query)) {
-                toggleTag(filtered[0].display_name);
-                setQuery("");
-                setOpen(false);
-              } else if (!exactMatchExists) {
-                void addCustomTag(query);
-              } else if (filtered.length > 0) {
-                toggleTag(filtered[0].display_name);
-                setQuery("");
-                setOpen(false);
+        <div className="input-with-icon">
+          <Icon name="search" size={16} />
+          <input
+            type="text"
+            className="input"
+            placeholder="Címke keresése vagy új hozzáadása..."
+            value={query}
+            onFocus={() => setOpen(true)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && query.trim()) {
+                e.preventDefault();
+                if (filtered.length > 0 && foldHu(filtered[0].display_name) === foldHu(query)) {
+                  toggleTag(filtered[0].display_name);
+                  setQuery("");
+                  setOpen(false);
+                } else if (!exactMatchExists) {
+                  void addCustomTag(query);
+                } else if (filtered.length > 0) {
+                  toggleTag(filtered[0].display_name);
+                  setQuery("");
+                  setOpen(false);
+                }
               }
-            }
-          }}
-        />
+            }}
+          />
+        </div>
 
         {open && (
           <div className="tag-dropdown" role="listbox">

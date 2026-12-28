@@ -154,6 +154,13 @@ CREATE TABLE IF NOT EXISTS napkin_embeddings (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS napkin_hashes (
+    napkin_id INTEGER PRIMARY KEY REFERENCES napkins(id) ON DELETE CASCADE,
+    p_hashes_json TEXT NOT NULL,
+    c_hashes_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS napkins_fts USING fts5(
     name,
     notes,
